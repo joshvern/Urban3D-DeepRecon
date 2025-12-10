@@ -19,3 +19,4 @@ pillow
 opencv-python
 segment-anything
 segmentation-models-pytorch
+streamlit

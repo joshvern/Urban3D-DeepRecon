@@ -158,6 +158,11 @@ def main():
     )
     parser.add_argument("--input", required=True, help="Path to the input satellite image.")
     parser.add_argument("--output", required=True, help="Path to save the segmentation output.")
+    # For backward compatibility with earlier docs / commands that used
+    # a '--mode' flag (e.g., '--mode inference'). Only inference is
+    # supported in this script; training is not implemented.
+    parser.add_argument("--mode", type=str, choices=["inference"], default="inference",
+                        help="Execution mode (only 'inference' is supported; kept for compatibility).")
     parser.add_argument("--method", type=str, choices=["unet", "smp", "sam"], default="unet",
                         help="Segmentation method to use: 'unet' (custom U-Net), 'smp' (SMP pre-trained U-Net), or 'sam' (Segment Anything Model).")
     parser.add_argument("--patch_size", type=int, default=512, help="Patch size for U-Net segmentation.")
@@ -167,6 +172,8 @@ def main():
                         help="Path to the SAM model checkpoint.")
     args = parser.parse_args()
     
+    # Only inference is implemented; '--mode' is accepted for
+    # compatibility but does not change behavior.
     if args.method == "sam":
         sam_inference_segmentation(args.input, args.output, model_type=args.model_type, checkpoint=args.checkpoint)
     elif args.method == "smp":

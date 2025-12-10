@@ -13,6 +13,7 @@ Urban3D-DeepRecon is a deep learning–driven pipeline for 3D urban reconstructi
 - [Exploratory Analysis](#exploratory-analysis)
 - [Contributing](#contributing)
 - [License](#license)
+ - [NYS GIS Integration](#nys-gis-integration)
 
 ## Overview
 
@@ -111,6 +112,42 @@ Alternatively, run individual modules:
   ```bash
   python -m src.visualization --input output_mesh.ply
   ```
+
+## NYS GIS Integration
+
+The project can be configured to use New York State LiDAR and orthophoto/NAIP imagery from the NYS GIS Clearinghouse and related sources.
+
+1. **Configure NYS dataset URLs in `src/config.py`:**
+   - Set `DATASETS["lidar"]` to a LiDAR LAS/LAZ tile download URL for your county from the NYS GIS Clearinghouse or USGS 3DEP.
+   - Set `DATASETS["satellite"]` to a NYS orthophoto or NAIP GeoTIFF URL covering the same area.
+   - Keep the default outputs in the `data/` directory (`sample_lidar.las` and `sample_satellite.tif`).
+   - Ensure both datasets share a consistent coordinate reference system, typically **NAD83 / New York State Plane** for NYS products, so they align spatially.
+
+2. **Download LiDAR and satellite data into `data/`:**
+   ```bash
+   python scripts/data_ingest.py
+   ```
+
+3. **Run segmentation on the NYS satellite imagery:**
+   ```bash
+   python -m src.segmentation --mode inference --input data/sample_satellite.tif --output segmentation_output.png
+   ```
+   This generates a building/road segmentation mask from the NYS imagery.
+
+4. **Run 3D reconstruction on the NYS LiDAR:**
+   ```bash
+   python -m src.reconstruction --input data/sample_lidar.las --output output_mesh.ply --depth 9
+   ```
+
+5. **Visualize the reconstructed mesh (optionally with texture workflows):**
+   ```bash
+   python -m src.visualization --input output_mesh.ply
+   ```
+   Inspect the mesh to verify that urban features (buildings, roads, etc.) align with NYS ground truth.
+
+6. **Document provenance for traceability:**
+   - Record the **county**, **flight year**, data provider, and CRS for each run (e.g., in a separate `docs/nys_run_metadata.md` or your experiment log).
+   - This ensures results remain reproducible and clearly linked to specific NYS GIS data products.
 
 ## Segmentation Model
 

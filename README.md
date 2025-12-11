@@ -70,6 +70,23 @@ Urban3D-DeepRecon/
    pip install --upgrade setuptools
    pip install -r requirements.txt
    ```
+   - SAM2.1 is included via a git dependency (`facebookresearch/sam2`). If you want to skip SAM2, remove that line from `requirements.txt` or install selectively.
+   - For SAM 2.1 checkpoints/configs used by the CLI and dashboard defaults (hiera_small is the default, hiera_large is optional):
+      ```bash
+      # Quick way: downloads both small + large configs/checkpoints
+      make sam2-assets
+
+      # Manual (if you prefer):
+      mkdir -p configs/sam2.1
+      curl -L -o configs/sam2.1/sam2.1_hiera_s.yaml \
+         https://raw.githubusercontent.com/facebookresearch/sam2/refs/heads/main/sam2/configs/sam2.1/sam2.1_hiera_s.yaml
+      curl -L -o configs/sam2.1/sam2.1_hiera_l.yaml \
+         https://raw.githubusercontent.com/facebookresearch/sam2/refs/heads/main/sam2/configs/sam2.1/sam2.1_hiera_l.yaml
+      curl -L -o sam2.1_hiera_small.pt \
+         https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_small.pt
+      curl -L -o sam2.1_hiera_large.pt \
+         https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_large.pt
+      ```
 
 \## Data Ingestion
 
@@ -97,9 +114,22 @@ This will:
 Alternatively, run individual modules:
 
 - **Segmentation (Inference):**
-  ```bash
-  python -m src.segmentation --mode inference --input data/sample_satellite.tif --output segmentation_output.png
-  ```
+   ```bash
+   # U-Net (custom)
+   python -m src.segmentation --mode inference --method unet --input data/sample_satellite.tif --output segmentation_output.png
+
+   # SMP U-Net (ResNet34 encoder)
+   python -m src.segmentation --mode inference --method smp --input data/sample_satellite.tif --output segmentation_output.png
+
+   # SAM v1
+   python -m src.segmentation --mode inference --method sam --model_type vit_h --checkpoint sam_vit_h_4b8939.pth --input data/sample_satellite.tif --output segmentation_output.png
+
+   # SAM v2.1 (SAM2)
+   python -m src.segmentation --mode inference --method sam2 \
+      --sam2_cfg configs/sam2.1/sam2.1_hiera_s.yaml \
+      --sam2_checkpoint sam2.1_hiera_small.pt \
+      --input data/sample_satellite.tif --output segmentation_output.png
+   ```
 - **Segmentation (Training):**
   ```bash
   python -m src.segmentation --mode train --input data/sample_satellite.tif --epochs 5 --lr 1e-3

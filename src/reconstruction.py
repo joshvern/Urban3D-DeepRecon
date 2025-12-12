@@ -1,58 +1,79 @@
 #!/usr/bin/env python
 
-import os
 import argparse
 import logging
+import time
+from typing import Any, Callable, Dict, Optional
+
 import numpy as np
 import open3d as o3d
-import pylas
 
 from .config import FILENAMES, OUTPUT_MESH
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
-def load_point_cloud(lidar_path):
-    """
-    Load LiDAR data from a LAS file using pylas and convert it to an Open3D point cloud.
+def load_point_cloud(lidar_path: str) -> Optional[o3d.geometry.PointCloud]:
+    """Load LiDAR LAS/LAZ and convert to an Open3D point cloud.
+
+    Prefers `laspy` (already used elsewhere in the repo), falling back to `pylas`.
     """
     logging.info("Loading point cloud from %s", lidar_path)
+
+    las = None
     try:
-        las = pylas.read(lidar_path)
+        import laspy  # type: ignore
+
+        las = laspy.read(lidar_path)
+    except Exception:
+        try:
+            import pylas  # type: ignore
+
+            las = pylas.read(lidar_path)
+        except Exception as e:
+            logging.error("Error loading LAS/LAZ: %s", e)
+            return None
+
+    try:
         points = np.vstack((las.x, las.y, las.z)).transpose()
-        
-        # If intensity or other channels exist, you can use them to create colors
-        # For now, we'll just do a placeholder for intensity if present
-        has_intensity = hasattr(las, 'intensity')
-        
         pcd = o3d.geometry.PointCloud()
         pcd.points = o3d.utility.Vector3dVector(points)
-        
         if pcd.is_empty():
             logging.error("Loaded point cloud is empty.")
             return None
-        
-        logging.info("Point cloud loaded successfully with %d points.", len(points))
-        
-        # Example: Assign a grayish color or use intensity as a colormap
-        if has_intensity:
-            # Normalize intensity to [0,1]
-            intensities = las.intensity / float(las.intensity.max())
-            # Create an RGB array from intensity (grayscale)
-            colors = np.stack([intensities, intensities, intensities], axis=-1)
+
+        logging.info("Point cloud loaded successfully with %d points.", points.shape[0])
+
+        # Colors: grayscale intensity if available, otherwise constant gray
+        intensities = None
+        try:
+            intensities = getattr(las, "intensity", None)
+        except Exception:
+            intensities = None
+
+        if intensities is not None:
+            intensities = np.asarray(intensities)
+            denom = float(np.nanmax(intensities)) if intensities.size else 0.0
+            if denom > 0:
+                norm = (intensities / denom).astype(np.float32)
+            else:
+                norm = np.zeros((points.shape[0],), dtype=np.float32)
+            colors = np.stack([norm, norm, norm], axis=-1)
         else:
-            # Uniform gray color for all points
             colors = np.ones((points.shape[0], 3), dtype=np.float32) * 0.6
-        
+
         pcd.colors = o3d.utility.Vector3dVector(colors)
         return pcd
     except Exception as e:
-        logging.error("Error loading point cloud: %s", e)
+        logging.error("Error converting point cloud: %s", e)
         return None
 
-def filter_point_cloud(pcd, voxel_size=0.5, nb_neighbors=20, std_ratio=2.0):
-    """
-    Downsample the point cloud and remove outliers.
-    """
+def filter_point_cloud(
+    pcd: o3d.geometry.PointCloud,
+    voxel_size: float = 0.5,
+    nb_neighbors: int = 20,
+    std_ratio: float = 2.0,
+) -> o3d.geometry.PointCloud:
+    """Downsample the point cloud and remove outliers."""
     logging.info("Downsampling point cloud with voxel size: %f", voxel_size)
     pcd = pcd.voxel_down_sample(voxel_size=voxel_size)
     
@@ -60,48 +81,61 @@ def filter_point_cloud(pcd, voxel_size=0.5, nb_neighbors=20, std_ratio=2.0):
     pcd, ind = pcd.remove_statistical_outlier(nb_neighbors=nb_neighbors, std_ratio=std_ratio)
     return pcd
 
-def reconstruct_poisson(pcd, depth=11):
-    """
-    Perform Poisson surface reconstruction on the point cloud.
-    """
+def reconstruct_poisson(
+    pcd: o3d.geometry.PointCloud,
+    depth: int = 11,
+    normal_radius: float = 1.0,
+    normal_max_nn: int = 30,
+    density_keep_percentile: float = 10.0,
+) -> o3d.geometry.TriangleMesh:
+    """Perform Poisson surface reconstruction on the point cloud."""
     logging.info("Estimating normals for point cloud.")
-    pcd.estimate_normals(search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=1.0, max_nn=30))
+    pcd.estimate_normals(
+        search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=float(normal_radius), max_nn=int(normal_max_nn))
+    )
     
     logging.info("Performing Poisson reconstruction with depth %d", depth)
     mesh, densities = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(pcd, depth=depth)
     
     # Remove low-density vertices to improve mesh quality
     densities = np.asarray(densities)
-    threshold = np.percentile(densities, 1)
-    logging.info("Removing vertices with density below the 10th percentile (threshold=%f)", threshold)
+    keep = float(np.clip(density_keep_percentile, 0.0, 100.0))
+    threshold = np.percentile(densities, keep)
+    logging.info("Removing vertices with density below %.1fth percentile (threshold=%f)", keep, threshold)
     mesh.remove_vertices_by_mask(densities < threshold)
     
     return mesh
 
-def reconstruct_ball_pivoting(pcd):
-    """
-    Perform mesh reconstruction using the Ball Pivoting Algorithm (BPA).
-    """
+def reconstruct_ball_pivoting(
+    pcd: o3d.geometry.PointCloud,
+    normal_radius: float = 1.0,
+    normal_max_nn: int = 30,
+    radii_multiplier: float = 3.0,
+) -> o3d.geometry.TriangleMesh:
+    """Perform mesh reconstruction using the Ball Pivoting Algorithm (BPA)."""
     logging.info("Estimating normals for BPA.")
-    pcd.estimate_normals(search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=1.0, max_nn=30))
+    pcd.estimate_normals(
+        search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=float(normal_radius), max_nn=int(normal_max_nn))
+    )
     
     distances = pcd.compute_nearest_neighbor_distance()
     avg_dist = np.mean(distances)
-    radius = 3 * avg_dist
-    logging.info("Performing Ball Pivoting reconstruction with radius: %f", radius)
+    base = float(radii_multiplier) * float(avg_dist)
+    radii = [base, base * 2.0]
+    logging.info("Performing Ball Pivoting reconstruction with radii: %s", radii)
     mesh = o3d.geometry.TriangleMesh.create_from_point_cloud_ball_pivoting(
-        pcd, o3d.utility.DoubleVector([radius, radius * 2])
+        pcd, o3d.utility.DoubleVector(radii)
     )
     return mesh
 
-def save_mesh(mesh, output_path):
+def save_mesh(mesh: o3d.geometry.TriangleMesh, output_path: str) -> None:
     try:
         o3d.io.write_triangle_mesh(output_path, mesh)
         logging.info("Mesh saved to %s", output_path)
     except Exception as e:
         logging.error("Error saving mesh to %s: %s", output_path, e)
 
-def visualize_mesh(mesh):
+def visualize_mesh(mesh: o3d.geometry.TriangleMesh) -> None:
     """
     Visualize the mesh in Open3D with a white background and uniform color (if desired).
     """
@@ -124,26 +158,101 @@ def visualize_mesh(mesh):
     vis.run()
     vis.destroy_window()
 
-def run_reconstruction(lidar_path, output_path, method="poisson", depth=9, voxel_size=0.5, nb_neighbors=20, std_ratio=2.0):
+def run_reconstruction(
+    lidar_path: str,
+    output_path: str,
+    method: str = "poisson",
+    depth: int = 9,
+    voxel_size: float = 0.5,
+    nb_neighbors: int = 20,
+    std_ratio: float = 2.0,
+    normal_radius: Optional[float] = None,
+    normal_max_nn: int = 30,
+    density_keep_percentile: float = 10.0,
+    bpa_radii_multiplier: float = 3.0,
+    progress_cb: Optional[Callable[[str, float], None]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Run reconstruction and save mesh.
+
+    Returns a stats dict (or None on failure). `progress_cb`, if provided, is
+    called as `progress_cb(step_name, progress_0_to_1)`.
+    """
+    t0 = time.time()
+    if progress_cb:
+        progress_cb("load", 0.05)
+
     pcd = load_point_cloud(lidar_path)
     if pcd is None:
         logging.error("No valid point cloud loaded. Exiting reconstruction.")
-        return
-    
-    # Pre-process the point cloud
-    pcd = filter_point_cloud(pcd, voxel_size=voxel_size, nb_neighbors=nb_neighbors, std_ratio=std_ratio)
-    
-    # Choose reconstruction method
+        return None
+
+    n_points_raw = len(pcd.points)
+
+    if progress_cb:
+        progress_cb("filter", 0.20)
+    pcd = filter_point_cloud(
+        pcd,
+        voxel_size=float(voxel_size),
+        nb_neighbors=int(nb_neighbors),
+        std_ratio=float(std_ratio),
+    )
+    n_points_filtered = len(pcd.points)
+
+    if normal_radius is None:
+        # Heuristic: tie normal search radius to voxel size.
+        normal_radius = max(float(voxel_size) * 2.0, 1.0)
+
+    if progress_cb:
+        progress_cb("reconstruct", 0.55)
+    method = (method or "poisson").lower()
     if method == "poisson":
-        mesh = reconstruct_poisson(pcd, depth=depth)
-    elif method == "bpa":
-        mesh = reconstruct_ball_pivoting(pcd)
+        mesh = reconstruct_poisson(
+            pcd,
+            depth=int(depth),
+            normal_radius=float(normal_radius),
+            normal_max_nn=int(normal_max_nn),
+            density_keep_percentile=float(density_keep_percentile),
+        )
+    elif method in {"bpa", "ball_pivoting", "ball-pivoting"}:
+        mesh = reconstruct_ball_pivoting(
+            pcd,
+            normal_radius=float(normal_radius),
+            normal_max_nn=int(normal_max_nn),
+            radii_multiplier=float(bpa_radii_multiplier),
+        )
+        method = "bpa"
     else:
         logging.error("Unknown reconstruction method: %s", method)
-        return
-    
-    # Optionally save the mesh
+        return None
+
+    if progress_cb:
+        progress_cb("save", 0.90)
     save_mesh(mesh, output_path)
+
+    n_triangles = len(mesh.triangles) if mesh is not None else 0
+    duration_s = time.time() - t0
+    stats: Dict[str, Any] = {
+        "method": method,
+        "output_path": output_path,
+        "n_points_raw": int(n_points_raw),
+        "n_points_filtered": int(n_points_filtered),
+        "n_triangles": int(n_triangles),
+        "duration_s": float(duration_s),
+        "params": {
+            "depth": int(depth),
+            "voxel_size": float(voxel_size),
+            "nb_neighbors": int(nb_neighbors),
+            "std_ratio": float(std_ratio),
+            "normal_radius": float(normal_radius),
+            "normal_max_nn": int(normal_max_nn),
+            "density_keep_percentile": float(density_keep_percentile),
+            "bpa_radii_multiplier": float(bpa_radii_multiplier),
+        },
+    }
+
+    if progress_cb:
+        progress_cb("done", 1.0)
+    return stats
 
 def main():
     parser = argparse.ArgumentParser(description="LiDAR 3D Reconstruction Pipeline with colored visualization.")

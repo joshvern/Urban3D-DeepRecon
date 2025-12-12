@@ -286,6 +286,67 @@ class NYSGISAPI:
         return f"{self.ortho_wms_url}?{urlencode(params)}"
 
     # -------------------------
+    # Adjacent tile helpers
+    # -------------------------
+
+    def get_adjacent_tiles(
+        self,
+        tile_id: str,
+        directions: Optional[list] = None,
+    ) -> dict:
+        """Get adjacent tile IDs based on NYS tile naming convention.
+        
+        NYS tiles use 6-digit IDs where first 3 digits are easting and last 3 are northing.
+        Each tile is 5000ft x 5000ft. Adjacent tiles differ by 5 in the ID.
+        
+        Returns dict mapping direction -> tile_id (or None if invalid).
+        """
+        if directions is None:
+            directions = ["N", "S", "E", "W", "NE", "NW", "SE", "SW"]
+        
+        try:
+            tid = int(tile_id)
+            easting = tid // 1000  # First 3 digits
+            northing = tid % 1000  # Last 3 digits
+        except ValueError:
+            return {d: None for d in directions}
+        
+        # Each tile is 5000ft, IDs increment by 5 per tile
+        offsets = {
+            "N": (0, 5),
+            "S": (0, -5),
+            "E": (5, 0),
+            "W": (-5, 0),
+            "NE": (5, 5),
+            "NW": (-5, 5),
+            "SE": (5, -5),
+            "SW": (-5, -5),
+        }
+        
+        result = {}
+        for d in directions:
+            if d not in offsets:
+                result[d] = None
+                continue
+            de, dn = offsets[d]
+            new_e = easting + de
+            new_n = northing + dn
+            if new_e > 0 and new_n > 0 and new_e < 1000 and new_n < 1000:
+                result[d] = f"{new_e:03d}{new_n:03d}"
+            else:
+                result[d] = None
+        
+        return result
+
+    def check_tile_exists(self, tile_id: str) -> bool:
+        """Check if a tile exists in the LAS index."""
+        try:
+            self.get_lidar_tile(tile_id)
+            return True
+        except (ValueError, Exception):
+            return False
+
+    # -------------------------
     # Address → LAS + Ortho assets
     # -------------------------
 

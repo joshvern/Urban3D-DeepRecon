@@ -265,6 +265,64 @@ The dashboard may download an orthophoto ZIP per tile and extract/convert a JP2 
 
 Cloud Run bills per request and per-second CPU/RAM, so the above configuration (single instance, scale-to-zero) is the most cost-effective “always available” option. If you need GPUs later, the same Docker image can be redeployed to Cloud Run GPU or GKE.
 
+## CI/CD: GitHub Actions → Cloud Run
+
+This repo includes a GitHub Actions workflow that builds a container, pushes it to Artifact Registry, and deploys to Cloud Run on every push to `main`:
+
+- Workflow: [.github/workflows/deploy-cloud-run.yml](.github/workflows/deploy-cloud-run.yml)
+
+### One-time GCP setup (recommended: Workload Identity Federation)
+
+Run these commands locally (with `gcloud` authenticated) to create a deploy service account and allow GitHub Actions to impersonate it without storing a JSON key.
+
+```bash
+PROJECT_ID="citylens-001"
+PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+
+POOL="github-pool"
+PROVIDER="github-provider"
+SA_NAME="github-deployer"
+REPO="joshvern/Urban3D-DeepRecon"
+
+gcloud iam service-accounts create "$SA_NAME" --project "$PROJECT_ID"
+SA_EMAIL="$SA_NAME@$PROJECT_ID.iam.gserviceaccount.com"
+
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+   --member "serviceAccount:$SA_EMAIL" --role "roles/run.admin"
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+   --member "serviceAccount:$SA_EMAIL" --role "roles/artifactregistry.writer"
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+   --member "serviceAccount:$SA_EMAIL" --role "roles/iam.serviceAccountUser"
+
+gcloud iam workload-identity-pools create "$POOL" \
+   --project="$PROJECT_ID" --location="global" \
+   --display-name="GitHub Actions Pool"
+
+gcloud iam workload-identity-pools providers create-oidc "$PROVIDER" \
+   --project="$PROJECT_ID" --location="global" \
+   --workload-identity-pool="$POOL" \
+   --display-name="GitHub Provider" \
+   --issuer-uri="https://token.actions.githubusercontent.com" \
+   --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository"
+
+gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
+   --project="$PROJECT_ID" \
+   --role="roles/iam.workloadIdentityUser" \
+   --member="principalSet://iam.googleapis.com/projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/$POOL/attribute.repository/$REPO"
+
+echo "WIF provider: projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/$POOL/providers/$PROVIDER"
+echo "Service account: $SA_EMAIL"
+```
+
+### GitHub repo secrets
+
+In GitHub → Settings → Secrets and variables → Actions, add:
+
+- `GCP_WIF_PROVIDER`: the provider string printed above (starts with `projects/.../providers/...`)
+- `GCP_SERVICE_ACCOUNT`: the service account email (e.g. `github-deployer@citylens-001.iam.gserviceaccount.com`)
+
+After that, pushes to `main` will deploy `urban3d-dashboard` to Cloud Run.
+
 ## Contributing
 
 Contributions, feedback, and suggestions are welcome! If you have any ideas or improvements, please open an issue or submit a pull request.

@@ -14,6 +14,11 @@ venv/
 data/
 
 # Model artifacts
-.pth
-.ply
-.pth
+*.pth
+*.pt
+*.ply
+
+# Common large generated outputs
+output_mesh.ply
+textured_mesh.ply
+segmentation_output.png

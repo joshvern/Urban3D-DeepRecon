@@ -1,0 +1,18 @@
+.git
+.gitignore
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.log
+venv
+notebooks
+data
+output_mesh.ply
+textured_mesh.ply
+segmentation_output.png
+__pycache__
+
+# Large model weights are downloaded at runtime (see docker-entrypoint.sh)
+sam2.1_hiera_small.pt
+sam2.1_hiera_large.pt

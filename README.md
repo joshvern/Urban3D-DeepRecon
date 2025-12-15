@@ -191,6 +191,80 @@ Update the model training and dataset details as needed for your specific use ca
 
 Check out the Jupyter Notebook in the `notebooks/` folder for exploratory analysis of the satellite imagery and LiDAR data. This notebook is a great starting point to understand and visualize your datasets.
 
+## Streamlit Dashboard Caching
+
+The Streamlit dashboard (`dashboard.py`) now caches expensive steps such as LiDAR previews, textured terrain meshes, orthophoto RGB tensors, and OpenStreetMap queries via `st.cache_data`. This keeps GCo/Google Cloud Run instances responsive and reduces duplicate downloads.
+
+- Cached assets live in memory per Cloud Run instance and fall back to disk inside `data/`. Re-using the same tile/address will usually be instant as long as the container stays warm.
+- Use the new **"Clear cached data"** button in the sidebar if you ever need to force a re-download or rebuild during a session. From the CLI you can also run `streamlit cache clear`.
+- Because Cloud Run instances have ephemeral writable storage, cached `data/` contents are best-effort. Persist long-term assets (e.g., SAM weights, frequently used tiles) in Cloud Storage if you need them across deployments.
+
+## Deploying to Google Cloud Run (g.co/cloudrun)
+
+The repo ships with a production-ready `Dockerfile` + `docker-entrypoint.sh` so you can deploy the Streamlit app to Cloud Run (reachable from https://g.co/cloudrun). The high-level flow is:
+
+### Reference data bootstrap
+
+On container startup, `docker-entrypoint.sh` will ensure the NYC county building footprints (Bronx, Kings, New York, Queens, Richmond) exist under `data/` by running:
+
+`python scripts/download_reference_data.py --nyc-counties --data-dir /app/data`
+
+By default, the downloader deletes the county ZIPs after extraction to save disk space. To keep them, pass `--keep-zips`.
+
+### Model assets bootstrap (SAM2)
+
+On container startup, `docker-entrypoint.sh` also ensures the SAM2.1 **small** config + checkpoint exist under `/app/` by running:
+
+`python scripts/download_reference_data.py --sam2-small --app-dir /app`
+
+- Disable this behavior by setting `SKIP_MODEL_ASSETS=1`.
+
+This makes fresh deployments self-initializing (no manual pre-download step).
+
+- Disable county footprint bootstrap by setting `SKIP_REFERENCE_DATA=1`.
+- Note: Cloud Run instances have ephemeral disk; if you need persistence across cold starts, store these datasets in a durable volume (e.g., Cloud Storage / Filestore) and mount/sync into `data/`.
+
+### Disk usage (orthophoto intermediates)
+
+The dashboard may download an orthophoto ZIP per tile and extract/convert a JP2 into a GeoTIFF. By default, the app cleans up the tile ZIP and extracted JP2/sidecar files once the GeoTIFF exists.
+
+- Set `KEEP_TILE_ARCHIVES=1` to keep those intermediates.
+
+1. **Create an Artifact Registry repository** (one time):
+   ```bash
+   gcloud artifacts repositories create urban3d \
+     --repository-format=docker \
+     --location=us-central1
+   ```
+2. **Build and push the container** (Cloud Build automatically honors `.dockerignore` to keep the image small):
+   ```bash
+   gcloud builds submit \
+     --tag us-central1-docker.pkg.dev/PROJECT_ID/urban3d/urban3d-dashboard:latest
+   ```
+3. **Deploy to Cloud Run (fully managed, cheapest pay-per-use option):**
+   ```bash
+   gcloud run deploy urban3d-dashboard \
+     --image us-central1-docker.pkg.dev/PROJECT_ID/urban3d/urban3d-dashboard:latest \
+     --platform managed \
+     --region us-central1 \
+     --allow-unauthenticated \
+     --cpu 4 --memory 8Gi \
+     --min-instances 0 --max-instances 1 \
+     --timeout 900
+   ```
+   The `docker-entrypoint.sh` script automatically binds Streamlit to `$PORT` and disables CORS/XSRF so Cloud Run can serve any domain.
+4. **Attach a cheap custom domain:** purchase or reuse a domain via https://g.co/domains, verify it in Cloud Run, then map it:
+   ```bash
+   gcloud beta run domain-mappings create \
+     --service urban3d-dashboard \
+     --domain demo.yourdomain.com \
+     --region us-central1
+   ```
+   Google-managed certs will be provisioned automatically after you update DNS.
+5. **(Optional) Externalize large assets:** heavy checkpoints (e.g., `sam2.1_hiera_large.pt`) can be moved to Cloud Storage and downloaded at container start-up to keep build times fast and storage costs low.
+
+Cloud Run bills per request and per-second CPU/RAM, so the above configuration (single instance, scale-to-zero) is the most cost-effective “always available” option. If you need GPUs later, the same Docker image can be redeployed to Cloud Run GPU or GKE.
+
 ## Contributing
 
 Contributions, feedback, and suggestions are welcome! If you have any ideas or improvements, please open an issue or submit a pull request.

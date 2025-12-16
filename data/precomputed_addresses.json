@@ -1,0 +1,37 @@
+{
+  "Manhattan": [
+    {"label": "The Metropolitan Museum of Art", "address": "1000 Fifth Ave, New York, NY 10028"},
+    {"label": "American Museum of Natural History", "address": "200 Central Park W, New York, NY 10024"},
+    {"label": "Museum of Modern Art (MoMA)", "address": "11 W 53rd St, New York, NY 10019"},
+    {"label": "Empire State Building", "address": "20 W 34th St, New York, NY 10001"},
+    {"label": "Top of the Rock (Rockefeller Center)", "address": "30 Rockefeller Plaza, New York, NY 10112"},
+    {"label": "One World Observatory", "address": "117 West St, New York, NY 10006"},
+    {"label": "9/11 Memorial & Museum", "address": "180 Greenwich St, New York, NY 10007"},
+    {"label": "Grand Central Terminal", "address": "89 E 42nd St, New York, NY 10017"},
+    {"label": "New York Public Library (Schwarzman Building)", "address": "476 5th Ave, New York, NY 10018"},
+    {"label": "The High Line (access point)", "address": "820 Washington St, New York, NY 10014"}
+  ],
+  "Brooklyn": [
+    {"label": "Brooklyn Museum", "address": "200 Eastern Pkwy, Brooklyn, NY 11238"},
+    {"label": "Brooklyn Botanic Garden", "address": "990 Washington Ave, Brooklyn, NY 11225"},
+    {"label": "Barclays Center", "address": "620 Atlantic Ave, Brooklyn, NY 11217"},
+    {"label": "Brooklyn Bridge Park (Pier 1)", "address": "334 Furman St, Brooklyn, NY 11201"},
+    {"label": "New York Aquarium", "address": "602 Surf Ave, Brooklyn, NY 11224"}
+  ],
+  "Queens": [
+    {"label": "Museum of the Moving Image", "address": "36-01 35th Ave, Astoria, NY 11106"},
+    {"label": "MoMA PS1", "address": "22-25 Jackson Ave, Long Island City, NY 11101"},
+    {"label": "Queens Museum", "address": "New York City Building, Flushing Meadows Corona Park, Queens, NY 11368"},
+    {"label": "USTA Billie Jean King National Tennis Center", "address": "1 Tennis Plz, Flushing, NY 11368"},
+    {"label": "Citi Field", "address": "41 Seaver Way, Queens, NY 11368"}
+  ],
+  "The Bronx": [
+    {"label": "Bronx Zoo", "address": "2300 Southern Blvd, Bronx, NY 10460"},
+    {"label": "New York Botanical Garden", "address": "2900 Southern Blvd, Bronx, NY 10458"},
+    {"label": "Yankee Stadium", "address": "1 E 161 St, Bronx, NY 10451"}
+  ],
+  "Staten Island": [
+    {"label": "Snug Harbor Cultural Center & Botanical Garden", "address": "1000 Richmond Ter, Staten Island, NY 10301"},
+    {"label": "Staten Island Ferry (St. George Terminal)", "address": "1 Bay St, Staten Island, NY 10301"}
+  ]
+}

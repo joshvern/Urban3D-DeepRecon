@@ -14,6 +14,8 @@ env:
   REGION: us-central1
   AR_REPO: urban3d
   SERVICE: urban3d-dashboard
+  GCS_BUCKET: citylens-001_site
+  GCS_PREFIX: citylens/cache
 
 jobs:
   deploy:

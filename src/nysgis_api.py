@@ -11,17 +11,13 @@ import requests
 # --- ArcGIS REST endpoints ---
 
 # LAS tile index MapServer (vector indexes for LAS)
-# Here we also use the FeatureServer variant for spatial queries.
+# Layer 9 is NYC TopoBathymetric 2017 - use MapServer (more reliable than FeatureServer)
 LAS_INDEX_LAYER_URL = (
     "https://orthos.its.ny.gov/arcgis/rest/services/vector/las_indexes/MapServer/9"
 )
 
-# LAS index FeatureServer for NYC Topobathy 2017 (polygon index)
-# Layer 10 in LAS_Indexes FeatureServer is "NYC - Topobathymetric 2017".
-LAS_FEATURE_LAYER_URL = (
-    "https://elevation.its.ny.gov/arcgis/rest/services/"
-    "LAS_Indexes/FeatureServer/10"
-)
+# Use the same MapServer endpoint for queries (not FeatureServer - better coverage)
+LAS_FEATURE_LAYER_URL = LAS_INDEX_LAYER_URL
 
 # 2024 ortho WMS MapServer
 ORTHO_WMS_URL = (
@@ -358,8 +354,30 @@ class NYSGISAPI:
         Assumes the LAS FILENAME and ortho tile share the same numeric ID,
         e.g. 992175.las ↔ 992175.zip.
         """
-        # 1) Geocode address → x, y in 3857
-        x, y = self.geocode_address(address, wkid=3857)
+        # 1) Geocode address → x, y in 3857 (with retry without ZIP/city)
+        try_addresses = [address]
+        # If address has a ZIP, also try without the ZIP to improve geocoder hit rate
+        parts = address.split(",")
+        if parts and any(ch.isdigit() for ch in parts[-1]):
+            try_addresses.append(",".join(parts[:-1]).strip())
+        # Ensure city/state fallback
+        if "NY" not in address:
+            try_addresses.append(f"{address}, NY")
+
+        last_err = None
+        x = y = None
+        for candidate in try_addresses:
+            if not candidate:
+                continue
+            try:
+                x, y = self.geocode_address(candidate, wkid=3857)
+                address = candidate
+                break
+            except Exception as e:
+                last_err = e
+                continue
+        if x is None or y is None:
+            raise last_err or ValueError(f"Geocoding failed for address={address!r}")
 
         # 2) Find intersecting LAS tile polygon
         lidar_tile = self.get_lidar_tile_by_point(x, y, wkid=3857)

@@ -51,6 +51,7 @@ from src.reconstruction import run_reconstruction
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
+PRECOMPUTED_ADDR_PATH = os.path.join(DATA_DIR, "precomputed_addresses.json")
 
 GCS_BUCKET = os.environ.get("GCS_BUCKET", "citylens-001_site")
 GCS_PREFIX = os.environ.get("GCS_PREFIX", "citylens/cache")
@@ -69,6 +70,40 @@ def _get_gcs_client():
         except Exception:
             _gcs_client = False
     return _gcs_client
+
+
+@st.cache_data(show_spinner=False)
+def _load_precomputed_addresses() -> dict[str, list[dict[str, str]]]:
+    """Load featured/precomputed addresses from JSON if present."""
+    try:
+        if not os.path.exists(PRECOMPUTED_ADDR_PATH):
+            return {}
+        with open(PRECOMPUTED_ADDR_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        out: dict[str, list[dict[str, str]]] = {}
+        if isinstance(data, dict):
+            for k, v in data.items():
+                if not isinstance(v, list):
+                    continue
+                entries: list[dict[str, str]] = []
+                for item in v:
+                    addr = None
+                    label = None
+                    if isinstance(item, dict):
+                        addr = item.get("address")
+                        label = item.get("label")
+                    elif isinstance(item, str):
+                        addr = item
+                    if isinstance(addr, str) and addr.strip():
+                        entry: dict[str, str] = {"address": addr.strip()}
+                        if isinstance(label, str) and label.strip():
+                            entry["label"] = label.strip()
+                        entries.append(entry)
+                if entries:
+                    out[str(k)] = entries
+        return out
+    except Exception:
+        return {}
 
 
 def _gcs_blob(filename: str):
@@ -1455,6 +1490,7 @@ def main() -> None:
     # Left panel (controls)
     # ------------------------------------------------------------------
     default_address = "100 E 21st St, Brooklyn, NY 11226"
+    precomputed_addresses = _load_precomputed_addresses()
 
     st.sidebar.markdown("### 📍 Location")
     cached_area = st.session_state.get("cached_area")
@@ -1462,6 +1498,14 @@ def main() -> None:
     # Use the current address value if it exists, otherwise show a gentle prompt
     _addr_value = st.session_state.get("_citylens_address", default_address)
     st.session_state.setdefault("recent_addresses", [])
+    if precomputed_addresses:
+        flat_precomputed = []
+        for _, entries in precomputed_addresses.items():
+            for entry in entries:
+                if entry.get("address"):
+                    flat_precomputed.append(entry["address"])
+        merged_recent = list(dict.fromkeys(flat_precomputed + st.session_state["recent_addresses"]))
+        st.session_state["recent_addresses"] = merged_recent
     current_location = "Enter an address" if not (_addr_value or "").strip() else (_addr_value.strip().split(",")[0])
     st.sidebar.markdown(f"**{current_location}**")
 
@@ -1475,7 +1519,29 @@ def main() -> None:
             help="Select a previously used address",
         )
 
-        address_default = preset if preset != "(none)" else _addr_value
+        if precomputed_addresses:
+            featured_pairs: list[tuple[str, str]] = []
+            for group, entries in precomputed_addresses.items():
+                for entry in entries:
+                    addr = entry.get("address")
+                    if not addr:
+                        continue
+                    label = entry.get("label")
+                    display_label = label or addr
+                    featured_pairs.append((f"{group}: {display_label}", addr))
+            featured_labels = ["(none)"] + [p[0] for p in featured_pairs]
+            featured_choice = st.selectbox(
+                "Featured addresses",
+                options=featured_labels,
+                index=0,
+                help="Curated, precomputed NYC points of interest (uses cached assets if available)",
+            )
+            if featured_choice != "(none)":
+                address_default = dict(featured_pairs).get(featured_choice, _addr_value)
+            else:
+                address_default = preset if preset != "(none)" else _addr_value
+        else:
+            address_default = preset if preset != "(none)" else _addr_value
         address = st.text_input("Address", value=address_default)
         st.session_state["_citylens_address"] = address
 
@@ -1541,15 +1607,25 @@ def main() -> None:
         st.sidebar.info("Segmentation is disabled. Use baseline footprints and 3D Terrain.")
         run_model_segmentation = False
     else:
-        # If we have cached segmentation, allow comparison even without GPU (but keep compute off)
-        run_model_segmentation = st.sidebar.checkbox(
-            "Also run model segmentation (compare)",
-            value=bool(seg_available_from_cache),
-            help=(
-                "Runs SAM2/U-Net and compares its footprints to the NYS baseline. "
-                + ("Using cached result (no GPU)" if (not gpu_available and seg_available_from_cache) else "")
-            ),
-        )
+        default_compare = bool(seg_available_from_cache)
+        if not gpu_available and seg_available_from_cache:
+            # Force-enable comparison when we only rely on cached segmentation
+            run_model_segmentation = True
+            st.sidebar.checkbox(
+                "Also run model segmentation (compare)",
+                value=True,
+                disabled=True,
+                help="Using cached segmentation from GCS (GPU not available).",
+            )
+        else:
+            run_model_segmentation = st.sidebar.checkbox(
+                "Also run model segmentation (compare)",
+                value=default_compare,
+                help=(
+                    "Runs SAM2/U-Net and compares its footprints to the NYS baseline. "
+                    + ("Uses cached result when available." if seg_available_from_cache else "")
+                ),
+            )
 
     quality_mode = "Recommended"
     # Opinionated defaults per quality mode (only used if run_model_segmentation=True)

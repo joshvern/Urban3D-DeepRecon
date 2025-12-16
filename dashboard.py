@@ -1210,6 +1210,10 @@ def _cache_key(tile_id: str, method: str, **kwargs) -> tuple:
         kwargs.get("sam2_stability_score_thresh"),
         kwargs.get("sam2_min_mask_region_area"),
         kwargs.get("sam2_multimask_output"),
+        kwargs.get("sam2_tile_size"),
+        kwargs.get("sam2_overlap"),
+        kwargs.get("sam2_prompt_score_thresh"),
+        kwargs.get("sam2_prompt_with_baseline"),
     )
 
 
@@ -1263,6 +1267,9 @@ def run_segmentation(
     if method == "sam2" and sam2_prompt_with_baseline:
         method_for_cache = "sam2_prompt"
 
+    # Use GPU-optimal settings in cache key (2048/64 for 16GB VRAM) so Cloud Run
+    # (CPU-only) can load precomputed GPU results. The actual inference will still
+    # auto-tune, but the cache lookup uses these fixed values.
     key = _cache_key(
         tile_id,
         method_for_cache,
@@ -1275,6 +1282,10 @@ def run_segmentation(
         sam2_stability_score_thresh=sam2_stability_score_thresh,
         sam2_min_mask_region_area=sam2_min_mask_region_area,
         sam2_multimask_output=sam2_multimask_output,
+        sam2_tile_size=2048,
+        sam2_overlap=64,
+        sam2_prompt_score_thresh=0.35,
+        sam2_prompt_with_baseline=sam2_prompt_with_baseline,
     )
 
     key_bytes = str(key).encode("utf-8")
@@ -1586,6 +1597,10 @@ def main() -> None:
                     sam2_stability_score_thresh=default_stability,
                     sam2_min_mask_region_area=default_min_region,
                     sam2_multimask_output=default_multimask,
+                    sam2_tile_size=2048,
+                    sam2_overlap=64,
+                    sam2_prompt_score_thresh=0.35,
+                    sam2_prompt_with_baseline=(probe_method == "sam2_prompt"),
                 )
                 key_hash_probe = hashlib.sha1(str(key_probe).encode("utf-8")).hexdigest()[:10]
                 probe_path = os.path.join(DATA_DIR, f"{tile_id_probe}_{probe_method}_{key_hash_probe}_segmentation.png")

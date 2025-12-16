@@ -10,6 +10,13 @@ from PIL import Image
 import cv2
 import matplotlib.pyplot as plt
 
+MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(MODULE_DIR)
+
+def _resolve_project_path(path: str) -> str:
+    """Resolve relative paths against project root so scripts work from any CWD."""
+    return path if os.path.isabs(path) else os.path.join(PROJECT_ROOT, path)
+
 # Import our custom U-Net (patch inference) and config
 from .unet import UNet
 from .config import FILENAMES
@@ -255,7 +262,17 @@ def sam2_inference_segmentation(
             if overlap is None:
                 overlap = 128
 
-    ckpt_path = checkpoint
+    # Checkpoint must be an absolute path for torch.load; resolve if relative
+    ckpt_path = _resolve_project_path(checkpoint)
+    if not os.path.exists(ckpt_path):
+        raise FileNotFoundError(
+            f"SAM2 checkpoint not found at {ckpt_path}. Set checkpoint arg to an absolute path if stored elsewhere."
+        )
+    
+    # model_cfg can be either a Hydra config name (e.g. "sam2.1_hiera_s") 
+    # or a path relative to SAM2's config dir; don't resolve to absolute path
+    # as Hydra expects relative paths in its search directories
+
     # PyTorch >=2.6 defaults weights_only=True which breaks older SAM2 checkpoints;
     # force weights_only=False while loading the checkpoint.
     orig_torch_load = torch.load

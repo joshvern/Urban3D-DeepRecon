@@ -11,6 +11,7 @@ scikit-learn
 scikit-image
 requests
 tqdm
+google-cloud-storage
 jupyterlab==3.6.8
 notebook==6.4.12
 setuptools>=60.2.0

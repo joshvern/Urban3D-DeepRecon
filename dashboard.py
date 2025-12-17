@@ -55,6 +55,7 @@ PRECOMPUTED_ADDR_PATH = os.path.join(DATA_DIR, "precomputed_addresses.json")
 
 GCS_BUCKET = os.environ.get("GCS_BUCKET", "citylens-001_site")
 GCS_PREFIX = os.environ.get("GCS_PREFIX", "citylens/cache")
+GCS_PROJECT = os.environ.get("GCS_PROJECT", None)  # Optional; Cloud Run infers from metadata
 
 _gcs_client = None
 
@@ -66,8 +67,15 @@ def _get_gcs_client():
         try:
             from google.cloud import storage  # type: ignore
 
-            _gcs_client = storage.Client()
-        except Exception:
+            # On Cloud Run, project is inferred from metadata server.
+            # If GCS_PROJECT is set, use it explicitly.
+            if GCS_PROJECT:
+                _gcs_client = storage.Client(project=GCS_PROJECT)
+            else:
+                _gcs_client = storage.Client()
+            print(f"[GCS] Client initialized: project={_gcs_client.project}, bucket={GCS_BUCKET}")
+        except Exception as e:
+            print(f"[GCS] Client init failed: {e}")
             _gcs_client = False
     return _gcs_client
 
@@ -108,14 +116,17 @@ def _load_precomputed_addresses() -> dict[str, list[dict[str, str]]]:
 
 def _gcs_blob(filename: str):
     if not GCS_BUCKET:
+        print(f"[GCS] No bucket configured")
         return None
     client = _get_gcs_client()
     if not client:
+        print(f"[GCS] No client available")
         return None
     try:
         bucket = client.bucket(GCS_BUCKET)
         return bucket.blob(f"{GCS_PREFIX.rstrip('/')}/{filename}")
-    except Exception:
+    except Exception as e:
+        print(f"[GCS] Blob creation failed: {e}")
         return None
 
 
@@ -828,7 +839,17 @@ def download_segmentation_from_gcs(
     blob_name = f"{tile_id}_{method}_{key_hash}_segmentation.png"
     blob = _gcs_blob(blob_name)
     
-    if not blob or not blob.exists():
+    if not blob:
+        print(f"[GCS] download_segmentation_from_gcs: blob is None for {blob_name}")
+        return False
+    
+    try:
+        exists = blob.exists()
+        print(f"[GCS] Blob {blob_name} exists={exists}")
+        if not exists:
+            return False
+    except Exception as e:
+        print(f"[GCS] blob.exists() check failed: {e}")
         return False
     
     try:
@@ -836,8 +857,10 @@ def download_segmentation_from_gcs(
         blob.download_to_filename(dest_path)
         if verbose:
             st.info(f"✓ Using GCS cache: gs://{blob.bucket.name}/{blob.name}")
+        print(f"[GCS] Downloaded {blob_name} to {dest_path}")
         return True
-    except Exception:
+    except Exception as e:
+        print(f"[GCS] Download failed for {blob_name}: {e}")
         return False
 
 
@@ -1559,6 +1582,12 @@ def main() -> None:
         with st.expander("Technical details", expanded=False):
             st.caption("Tile IDs and local cache paths")
             st.write(f"Data directory: {DATA_DIR}")
+            # GCS status indicator for debugging
+            gcs_client = _get_gcs_client()
+            if gcs_client:
+                st.success(f"GCS: connected (project={gcs_client.project}, bucket={GCS_BUCKET})")
+            else:
+                st.error(f"GCS: not available (bucket={GCS_BUCKET})")
 
     st.sidebar.markdown("---")
     st.sidebar.markdown("### 🔎 Analysis Mode")

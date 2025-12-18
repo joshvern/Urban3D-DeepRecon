@@ -1521,17 +1521,9 @@ def main() -> None:
     st.sidebar.markdown(f"**{current_location}**")
 
     with st.sidebar.expander("Location", expanded=not has_cached):
-        # Recent addresses dropdown (if any)
-        recent_opts = st.session_state["recent_addresses"]
-        preset = st.selectbox(
-            "Recent addresses",
-            options=["(none)"] + recent_opts,
-            index=0,
-            help="Select a previously used address",
-        )
-
+        # Single dropdown for Featured + Recent (Featured first, then Recent)
+        featured_pairs: list[tuple[str, str]] = []
         if precomputed_addresses:
-            featured_pairs: list[tuple[str, str]] = []
             for group, entries in precomputed_addresses.items():
                 for entry in entries:
                     addr = entry.get("address")
@@ -1539,26 +1531,34 @@ def main() -> None:
                         continue
                     label = entry.get("label")
                     display_label = label or addr
-                    featured_pairs.append((f"{group}: {display_label}", addr))
-            featured_labels = ["(none)"] + [p[0] for p in featured_pairs]
-            featured_choice = st.selectbox(
-                "Featured addresses",
-                options=featured_labels,
-                index=0,
-                help="Curated, precomputed NYC points of interest (uses cached assets if available)",
-            )
-            if featured_choice != "(none)":
-                address_default = dict(featured_pairs).get(featured_choice, _addr_value)
-            else:
-                address_default = preset if preset != "(none)" else _addr_value
+                    featured_pairs.append((f"Featured: {group}: {display_label}", addr))
+
+        recent_pairs: list[tuple[str, str]] = [(f"Recent: {a}", a) for a in st.session_state.get("recent_addresses", []) if a]
+
+        preset_pairs = featured_pairs + recent_pairs
+        preset_labels = ["(none)"] + [p[0] for p in preset_pairs]
+        preset_choice = st.selectbox(
+            "Featured + recent",
+            options=preset_labels,
+            index=0,
+            help="Featured addresses first, then your recent addresses",
+        )
+
+        if preset_choice != "(none)":
+            address_default = dict(preset_pairs).get(preset_choice, _addr_value)
         else:
-            address_default = preset if preset != "(none)" else _addr_value
+            address_default = _addr_value
         address = st.text_input("Address", value=address_default)
         st.session_state["_citylens_address"] = address
 
         with st.expander("Technical details", expanded=False):
             st.caption("Tile IDs and local cache paths")
             st.write(f"Data directory: {DATA_DIR}")
+
+    # Only show heavy controls once an address is entered.
+    if not (address or "").strip():
+        st.sidebar.info("Enter an address to see analysis options.")
+        return
 
     st.sidebar.markdown("---")
     st.sidebar.markdown("### 🔎 Analysis Mode")
@@ -1572,9 +1572,10 @@ def main() -> None:
     default_cfg = "configs/sam2.1/sam2.1_hiera_s.yaml"
     default_ckpt = "sam2.1_hiera_small.pt"
     default_points = 64
-    default_pred_iou = 0.60
-    default_stability = 0.86
-    default_min_region = 80
+    # Must match precompute_featured_tiles.py defaults to locate cached segmentations
+    default_pred_iou = 0.70
+    default_stability = 0.90
+    default_min_region = 120
     default_multimask = True
     default_patch = 512
     default_stride = 256

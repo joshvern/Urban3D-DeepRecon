@@ -1705,14 +1705,24 @@ def main() -> None:
             st.sidebar.warning("⚠️ No GPU detected and no cached segmentation found.")
             st.sidebar.info("Segmentation is disabled. Baseline-only analysis will run.")
 
-        if not gpu_available and seg_available_from_cache:
-            run_model_segmentation = True
+        precomputed_segmentation = bool(not gpu_available and seg_available_from_cache)
+        if precomputed_segmentation:
             st.sidebar.checkbox(
                 "Also run model segmentation (compare)",
                 value=True,
                 disabled=True,
                 help="Using cached segmentation from GCS (GPU not available).",
             )
+            st.sidebar.radio(
+                "Detail level",
+                options=["Recommended", "Fast (CPU)", "High Quality (SAM2)"],
+                index=0,
+                label_visibility="collapsed",
+                disabled=True,
+                help="Precomputed segmentation is loaded; settings are locked.",
+            )
+            quality_mode = st.session_state.get("cached_model", {}).get("quality_mode", "Cached (GCS)")
+            run_model_segmentation = False
         elif gpu_available:
             run_model_segmentation = st.sidebar.checkbox(
                 "Also run model segmentation (compare)",
@@ -1884,6 +1894,7 @@ def main() -> None:
     st.session_state.setdefault("cached_model", None)     # {seg_path, seg_mask, method}
 
     # Run analysis (downloads data + loads baseline; optionally runs model)
+    analysis_failed = False
     if run_clicked:
         try:
             clear_processing_log()
@@ -1972,8 +1983,9 @@ def main() -> None:
                 st.session_state.cached_model = None
 
             st.session_state["last_analysis_key"] = analysis_key
-            _set_status("Analysis complete", progress=None)
+            _set_status("Analyzing area…", progress=0.95)
         except Exception as exc:
+            analysis_failed = True
             _set_status("Idle", progress=None)
             st.error(f"Error during segmentation: {exc}")
 
@@ -2026,8 +2038,11 @@ def main() -> None:
         postproc_needs_recompute = (cached_postproc_key != postproc_key)
         should_run_postproc = bool(enable_postproc) and (run_clicked or postproc_needs_recompute)
 
+        postproc_ran = False
+        postproc_failed = False
         if should_run_postproc and seg_mask is not None:
-            st.session_state["status"] = "Applying post-processing…"
+            postproc_ran = True
+            _set_status("Applying post-processing…", progress=None)
             log_step("Running post-processing")
 
             # Build DSM from LiDAR if enabled
@@ -2110,6 +2125,7 @@ def main() -> None:
                 st.session_state.cached_postproc_key = postproc_key
                 log_step("Post-processing applied")
             except Exception as e:
+                postproc_failed = True
                 log_step(f"Post-processing error: {e}")
                 postproc_mask = None
                 qa_stats = {}
@@ -2118,7 +2134,7 @@ def main() -> None:
                 change_removed_geojson_path = None
             finally:
                 if st.session_state.get("status") == "Applying post-processing…":
-                    st.session_state["status"] = "Ready"
+                    _set_status("Ready", progress=None)
         elif "cached_postproc" in st.session_state:
             # Use cached post-proc results
             pp = st.session_state.cached_postproc
@@ -2131,6 +2147,9 @@ def main() -> None:
         # Keep status stable if the user refreshes with cached outputs
         if st.session_state.get("status") in {"Idle", "Fetching data"}:
             st.session_state["status"] = "Ready"
+
+        if (run_clicked or postproc_ran) and not (analysis_failed or postproc_failed):
+            _set_status("Analysis complete", progress=None)
 
         # ------------------------------------------------------------------
         # Main canvas (story tabs)

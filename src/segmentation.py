@@ -17,6 +17,15 @@ def _resolve_project_path(path: str) -> str:
     """Resolve relative paths against project root so scripts work from any CWD."""
     return path if os.path.isabs(path) else os.path.join(PROJECT_ROOT, path)
 
+
+def _gpu_available() -> bool:
+    """Return True only if CUDA is available and not explicitly disabled.
+
+    Set CITYLENS_DISABLE_GPU=1 to force CPU-only behavior (useful for Cloud Run parity).
+    """
+    disable_gpu_env = str(os.environ.get("CITYLENS_DISABLE_GPU", "")).strip().lower() in ("1", "true", "yes")
+    return bool(torch.cuda.is_available()) and not disable_gpu_env
+
 # Import our custom U-Net (patch inference) and config
 from .unet import UNet
 from .config import FILENAMES
@@ -209,7 +218,7 @@ def sam2_inference_segmentation(
 
     image = _load_rgb_image(satellite_path)
     h, w = image.shape[:2]
-    target_device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    target_device = device or ("cuda" if _gpu_available() else "cpu")
 
     def _mask_area_px(mask_obj) -> int:
         if isinstance(mask_obj, dict) and "area" in mask_obj:
@@ -236,7 +245,7 @@ def sam2_inference_segmentation(
 
     # Auto-tune tile_size and overlap based on available VRAM
     if tile_size is None:
-        if torch.cuda.is_available():
+        if _gpu_available():
             try:
                 vram_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
                 if vram_gb >= 8:
@@ -568,7 +577,7 @@ def sam2_inference_segmentation(
 
                     combined_mask[y0:y1, x0:x1] = tile_out
 
-                    if torch.cuda.is_available():
+                    if _gpu_available():
                         torch.cuda.empty_cache()
                     gc.collect()
 
@@ -629,7 +638,7 @@ def sam2_inference_segmentation(
                             ).astype(np.uint8)
 
                     del masks
-                    if torch.cuda.is_available():
+                    if _gpu_available():
                         torch.cuda.empty_cache()
 
                 import gc
@@ -660,7 +669,7 @@ def sam2_inference_segmentation(
 
         import gc
         gc.collect()
-        if torch.cuda.is_available():
+        if _gpu_available():
             torch.cuda.empty_cache()
 
 #########################

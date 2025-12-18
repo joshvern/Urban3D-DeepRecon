@@ -60,6 +60,21 @@ GCS_PROJECT = os.environ.get("GCS_PROJECT", None)  # Optional; Cloud Run infers 
 _gcs_client = None
 
 
+def _get_processing_log() -> list[str]:
+    st.session_state.setdefault("processing_log", [])
+    return st.session_state["processing_log"]
+
+
+def log_step(msg: str) -> None:
+    if not msg:
+        return
+    _get_processing_log().append(str(msg))
+
+
+def clear_processing_log() -> None:
+    st.session_state["processing_log"] = []
+
+
 def _get_gcs_client():
     """Lazy init GCS client; returns False if unavailable."""
     global _gcs_client
@@ -705,7 +720,7 @@ def _blend_segmentation_overlay(
 
 
 def download_file(url: str, dest_path: str) -> None:
-    """Download a URL to dest_path using Streamlit's built-in progress display."""
+    """Download a URL to dest_path."""
     import requests
 
     os.makedirs(os.path.dirname(dest_path), exist_ok=True)
@@ -722,7 +737,6 @@ def download_file(url: str, dest_path: str) -> None:
         total = int(r.headers.get("content-length", 0)) or None
         bytes_downloaded = 0
         chunk_size = 8192
-        progress_bar = st.progress(0.0) if total else None
 
         with open(tmp_path, "wb") as f:
             for chunk in r.iter_content(chunk_size=chunk_size):
@@ -730,8 +744,6 @@ def download_file(url: str, dest_path: str) -> None:
                     continue
                 f.write(chunk)
                 bytes_downloaded += len(chunk)
-                if progress_bar and total:
-                    progress_bar.progress(min(bytes_downloaded / total, 1.0))
 
     # If server provided content-length, ensure we got all bytes.
     if total is not None and bytes_downloaded != total:
@@ -744,8 +756,12 @@ def download_file(url: str, dest_path: str) -> None:
     os.replace(tmp_path, dest_path)
 
 
-def download_with_gcs_cache(url: str, dest_path: str) -> None:
-    """Download file with optional GCS cache (env-driven)."""
+def download_with_gcs_cache(url: str, dest_path: str) -> str:
+    """Download file with optional GCS cache.
+
+    Returns:
+        "gcs" if satisfied from GCS cache, otherwise "origin".
+    """
     is_las = dest_path.lower().endswith(".las")
     blob_name = os.path.basename(dest_path) + (".gz" if is_las else "")
     blob = _gcs_blob(blob_name)
@@ -761,8 +777,7 @@ def download_with_gcs_cache(url: str, dest_path: str) -> None:
                     shutil.copyfileobj(f_in, f_out)
             else:
                 os.replace(tmp_path, dest_path)
-            st.info(f"Using GCS cache: gs://{blob.bucket.name}/{blob.name}")
-            return
+            return "gcs"
         except Exception:
             try:
                 if os.path.exists(tmp_path):
@@ -786,9 +801,12 @@ def download_with_gcs_cache(url: str, dest_path: str) -> None:
                 os.remove(gz_path)
             else:
                 blob.upload_from_filename(dest_path)
-            st.info(f"Uploaded to GCS cache: gs://{blob.bucket.name}/{blob.name}")
+            # Keep uploads silent; details go to QA log.
+            log_step(f"Cached to GCS: gs://{blob.bucket.name}/{blob.name}")
         except Exception:
             pass
+
+    return "origin"
 
 
 def upload_segmentation_to_gcs(
@@ -816,11 +834,11 @@ def upload_segmentation_to_gcs(
         blob.cache_control = "public, max-age=2592000"  # 30 days
         blob.upload_from_filename(local_seg_path, content_type="image/png")
         if verbose:
-            st.info(f"✓ Uploaded to GCS cache: gs://{blob.bucket.name}/{blob.name}")
+            log_step(f"Segmentation uploaded to GCS: gs://{blob.bucket.name}/{blob.name}")
         return True
     except Exception as e:
         if verbose:
-            st.warning(f"Failed to cache segmentation to GCS: {e}")
+            log_step(f"Segmentation upload to GCS failed: {e}")
         return False
 
 
@@ -856,7 +874,7 @@ def download_segmentation_from_gcs(
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         blob.download_to_filename(dest_path)
         if verbose:
-            st.info(f"✓ Using GCS cache: gs://{blob.bucket.name}/{blob.name}")
+            log_step(f"Using GCS cache: gs://{blob.bucket.name}/{blob.name}")
         print(f"[GCS] Downloaded {blob_name} to {dest_path}")
         return True
     except Exception as e:
@@ -904,7 +922,7 @@ def prepare_tile_for_address(address: str) -> Tuple[str, str, str]:
     """
     api = NYSGISAPI()
 
-    st.write("Geocoding address and resolving NYS tile...")
+    log_step("Resolving address to NYS tile")
     lidar_tile, ortho_zip_url = api.get_assets_for_address(address)
     # Record successful address
     if address and isinstance(address, str):
@@ -913,8 +931,7 @@ def prepare_tile_for_address(address: str) -> Tuple[str, str, str]:
             recent = [address] + recent
             st.session_state["recent_addresses"] = recent[:8]
     tile_id = lidar_tile.tile_id
-
-    st.write(f"Resolved tile ID: **{tile_id}**")
+    log_step(f"Address resolved to NYS tile {tile_id}")
 
     # Prepare paths
     os.makedirs(DATA_DIR, exist_ok=True)
@@ -922,24 +939,24 @@ def prepare_tile_for_address(address: str) -> Tuple[str, str, str]:
     ortho_zip_path = os.path.join(DATA_DIR, f"{tile_id}.zip")
 
     # Download LAS
-    st.write("Downloading LiDAR LAS tile...")
-    if not os.path.exists(lidar_path):
-        download_with_gcs_cache(lidar_tile.direct_url, lidar_path)
+    if os.path.exists(lidar_path):
+        log_step("LiDAR loaded (cached)")
     else:
-        st.info(f"Using cached LiDAR: {lidar_path}")
+        src = download_with_gcs_cache(lidar_tile.direct_url, lidar_path)
+        log_step("LiDAR loaded (cached)" if src == "gcs" else "LiDAR downloaded")
 
     # Validate LAS (cached downloads can be partial/truncated)
     try:
         _ensure_valid_las(tile_id=tile_id, lidar_path=lidar_path, api=api)
     except Exception as e:
-        st.warning(str(e))
+        log_step(f"LiDAR validation warning: {e}")
 
     # Download ortho ZIP
-    st.write("Downloading ortho ZIP tile...")
-    if not os.path.exists(ortho_zip_path):
-        download_with_gcs_cache(ortho_zip_url, ortho_zip_path)
+    if os.path.exists(ortho_zip_path):
+        log_step("Orthophoto loaded (cached)")
     else:
-        st.info(f"Using cached ortho ZIP: {ortho_zip_path}")
+        src = download_with_gcs_cache(ortho_zip_url, ortho_zip_path)
+        log_step("Orthophoto loaded (cached)" if src == "gcs" else "Orthophoto downloaded")
 
     ortho_tif_path = os.path.join(DATA_DIR, f"{tile_id}.tif")
     if not os.path.exists(ortho_tif_path):
@@ -1259,6 +1276,7 @@ def clear_app_caches() -> None:
         "cached_postproc",
         "cached_postproc_key",
         "recon_cache",
+        "processing_log",
     ]:
         st.session_state.pop(key, None)
 
@@ -1317,27 +1335,27 @@ def run_segmentation(
 
     if not bypass_cache:
         # Check GCS cache first (cloud-resident, shared across all instances)
-        if download_segmentation_from_gcs(tile_id, method_for_cache, key_hash, seg_output_path, verbose=verbose_logs):
+        if download_segmentation_from_gcs(tile_id, method_for_cache, key_hash, seg_output_path, verbose=False):
+            log_step("Segmentation reused from cache")
             return seg_output_path
         
         # Check disk cache (survives app restart)
         disk_cached = _check_cached_segmentation(tile_id, method_for_cache, key_hash)
         if disk_cached:
-            if verbose_logs:
-                st.info(f"✓ Using cached segmentation: {key_hash}")
+            log_step("Segmentation reused from cache")
             return disk_cached
 
         # Check session cache (faster, but lost on rerun)
         cache = st.session_state.setdefault("seg_cache", {})
         cached_path = cache.get(key)
         if cached_path and os.path.exists(cached_path):
-            if verbose_logs:
-                st.info(f"✓ Using session-cached segmentation: {key_hash}")
+            log_step("Segmentation reused from cache")
             return cached_path
     else:
         cache = st.session_state.setdefault("seg_cache", {})
 
     # Compute segmentation (expensive!)
+    log_step("Running segmentation")
     if method == "unet":
         unet_patch_inference_segmentation(ortho_tif_path, seg_output_path)
     elif method == "smp":
@@ -1523,23 +1541,15 @@ def main() -> None:
     # ------------------------------------------------------------------
     # Left panel (controls)
     # ------------------------------------------------------------------
-    default_address = "100 E 21st St, Brooklyn, NY 11226"
+    default_address = ""
     precomputed_addresses = _load_precomputed_addresses()
 
     st.sidebar.markdown("### 📍 Location")
     cached_area = st.session_state.get("cached_area")
     has_cached = cached_area is not None and cached_area.get("tile_id")
-    # Use the current address value if it exists, otherwise show a gentle prompt
+    # Start blank by default (simpler first-load UX)
     _addr_value = st.session_state.get("_citylens_address", default_address)
     st.session_state.setdefault("recent_addresses", [])
-    if precomputed_addresses:
-        flat_precomputed = []
-        for _, entries in precomputed_addresses.items():
-            for entry in entries:
-                if entry.get("address"):
-                    flat_precomputed.append(entry["address"])
-        merged_recent = list(dict.fromkeys(flat_precomputed + st.session_state["recent_addresses"]))
-        st.session_state["recent_addresses"] = merged_recent
     current_location = "Enter an address" if not (_addr_value or "").strip() else (_addr_value.strip().split(",")[0])
     st.sidebar.markdown(f"**{current_location}**")
 
@@ -1571,7 +1581,7 @@ def main() -> None:
             address_default = dict(preset_pairs).get(preset_choice, _addr_value)
         else:
             address_default = _addr_value
-        address = st.text_input("Address", value=address_default)
+        address = st.text_input("Address", value=address_default, placeholder="Enter an address")
         st.session_state["_citylens_address"] = address
 
         with st.expander("Technical details", expanded=False):
@@ -1584,168 +1594,207 @@ def main() -> None:
             else:
                 st.error(f"GCS: not available (bucket={GCS_BUCKET})")
 
-    # Only show heavy controls once an address is entered.
-    if not (address or "").strip():
-        st.sidebar.info("Enter an address to see analysis options.")
+    address_entered = bool((address or "").strip())
+    if not address_entered:
         return
 
-    st.sidebar.markdown("---")
-    st.sidebar.markdown("### 🔎 Analysis Mode")
-    st.sidebar.caption("Default output uses NYS building footprints (county GDBs).")
-    
-    # GPU detection
-    gpu_available = torch.cuda.is_available()
-    # Determine if a cached segmentation likely exists for current tile with default settings
-    # Use default SAM2 small config to form a cache key
-    default_method = "sam2"
-    default_cfg = "configs/sam2.1/sam2.1_hiera_s.yaml"
-    default_ckpt = "sam2.1_hiera_small.pt"
-    default_points = 64
-    # Must match precompute_featured_tiles.py defaults to locate cached segmentations
-    default_pred_iou = 0.70
-    default_stability = 0.90
-    default_min_region = 120
-    default_multimask = True
-    default_patch = 512
-    default_stride = 256
-    # Build a provisional key only if we already resolved a tile in session
-    seg_available_from_cache = False
-    try:
-        cached_area = st.session_state.get("cached_area")
-        if cached_area and cached_area.get("tile_id"):
-            tile_id_probe = cached_area.get("tile_id")
-            for probe_method in [default_method, "sam2_prompt"]:
-                key_probe = _cache_key(
-                    tile_id_probe,
-                    probe_method,
-                    patch_size=default_patch,
-                    stride=default_stride,
-                    sam2_cfg=default_cfg,
-                    sam2_checkpoint=default_ckpt,
-                    sam2_points_per_side=default_points,
-                    sam2_pred_iou_thresh=default_pred_iou,
-                    sam2_stability_score_thresh=default_stability,
-                    sam2_min_mask_region_area=default_min_region,
-                    sam2_multimask_output=default_multimask,
-                    sam2_tile_size=2048,
-                    sam2_overlap=64,
-                    sam2_prompt_score_thresh=0.35,
-                    sam2_prompt_with_baseline=(probe_method == "sam2_prompt"),
-                )
-                key_hash_probe = hashlib.sha1(str(key_probe).encode("utf-8")).hexdigest()[:10]
-                probe_path = os.path.join(DATA_DIR, f"{tile_id_probe}_{probe_method}_{key_hash_probe}_segmentation.png")
-                seg_available_from_cache = os.path.exists(probe_path) or download_segmentation_from_gcs(
-                    tile_id_probe,
-                    probe_method,
-                    key_hash_probe,
-                    probe_path,
-                    verbose=False,
-                )
-                if seg_available_from_cache:
-                    st.session_state.setdefault("seg_cache", {})[key_probe] = probe_path
-                    break
-    except Exception:
-        seg_available_from_cache = False
+    # Determine whether the tile is already resolved in this session.
+    cached_area = st.session_state.get("cached_area")
+    has_cached = cached_area is not None and cached_area.get("tile_id")
 
-    if not gpu_available and not seg_available_from_cache:
-        st.sidebar.warning("⚠️ **No GPU detected.** Segmentation requires GPU acceleration (or an existing cached result).")
-        st.sidebar.info("Segmentation is disabled. Use baseline footprints and 3D Terrain.")
-        run_model_segmentation = False
-    else:
-        default_compare = bool(seg_available_from_cache)
-        if not gpu_available and seg_available_from_cache:
-            # Force-enable comparison when we only rely on cached segmentation
-            run_model_segmentation = True
-            st.sidebar.checkbox(
-                "Also run model segmentation (compare)",
-                value=True,
-                disabled=True,
-                help="Using cached segmentation from GCS (GPU not available).",
-            )
-        else:
-            run_model_segmentation = st.sidebar.checkbox(
-                "Also run model segmentation (compare)",
-                value=default_compare,
-                help=(
-                    "Runs SAM2/U-Net and compares its footprints to the NYS baseline. "
-                    + ("Uses cached result when available." if seg_available_from_cache else "")
-                ),
-            )
+    disable_gpu_env = str(os.environ.get("CITYLENS_DISABLE_GPU", "")).strip().lower() in ("1", "true", "yes")
+    gpu_available = bool(torch.cuda.is_available()) and not disable_gpu_env
 
+    # Minimal defaults (used when controls are hidden)
+    bypass_seg_cache = False
+    verbose_logs = False
+
+    # Defaults per quality mode
     quality_mode = "Recommended"
-    # Opinionated defaults per quality mode (only used if run_model_segmentation=True)
     method = "sam2"
     patch_size = 512
     stride = 256
     sam2_cfg = "configs/sam2.1/sam2.1_hiera_s.yaml"
     sam2_checkpoint = "sam2.1_hiera_small.pt"
-    # Slightly stricter defaults to reduce junk
     sam2_points_per_side = 64
     sam2_pred_iou_thresh = 0.70
     sam2_stability_score_thresh = 0.90
     sam2_min_mask_region_area = 120
     sam2_multimask_output = True
     sam2_prompt_with_baseline = True
-    verbose_logs = False
 
-    if run_model_segmentation:
-        quality_mode = st.sidebar.radio(
-            "Detail level",
-            options=["Recommended", "Fast (CPU)", "High Quality (SAM2)"],
-            index=0,
-            label_visibility="collapsed",
+    # Safe default: prior to tile resolution we can't run/compare model segmentation.
+    # This is overridden later once a tile is resolved and controls are rendered.
+    run_model_segmentation = False
+
+    # Refinement defaults
+    postproc_min_area = 10.0
+    enable_lidar_filter = True
+    remove_thin_artifacts = True
+    constrain_to_baseline = True
+    baseline_buffer_m = 10.0
+    enable_postproc = True
+    morph_kernel = 5
+    postproc_min_rect = 0.25
+    lidar_min_height = 2.0
+    lidar_max_std = 8.0
+    lidar_min_valid = 0.3
+
+    # Helper: compute + download the expected cached segmentation for this tile.
+    def _try_load_cached_segmentation_for_tile(tile_id: str) -> Optional[dict]:
+        method_for_cache = "sam2_prompt"
+        # IMPORTANT: keep this aligned with the precompute script so CPU-only
+        # instances (Cloud Run) can reliably find GPU-precomputed artifacts.
+        fixed_patch = 512
+        fixed_stride = 256
+        fixed_sam2_cfg = "configs/sam2.1/sam2.1_hiera_s.yaml"
+        fixed_sam2_checkpoint = "sam2.1_hiera_small.pt"
+        fixed_points_per_side = 64
+        fixed_pred_iou = 0.70
+        fixed_stability = 0.90
+        fixed_min_region = 120
+        fixed_multimask = True
+        key = _cache_key(
+            tile_id,
+            method_for_cache,
+            patch_size=fixed_patch,
+            stride=fixed_stride,
+            sam2_cfg=fixed_sam2_cfg,
+            sam2_checkpoint=fixed_sam2_checkpoint,
+            sam2_points_per_side=fixed_points_per_side,
+            sam2_pred_iou_thresh=fixed_pred_iou,
+            sam2_stability_score_thresh=fixed_stability,
+            sam2_min_mask_region_area=fixed_min_region,
+            sam2_multimask_output=fixed_multimask,
+            sam2_tile_size=2048,
+            sam2_overlap=64,
+            sam2_prompt_score_thresh=0.35,
+            sam2_prompt_with_baseline=True,
         )
+        key_hash = hashlib.sha1(str(key).encode("utf-8")).hexdigest()[:10]
+        seg_path = os.path.join(DATA_DIR, f"{tile_id}_{method_for_cache}_{key_hash}_segmentation.png")
+        ok = os.path.exists(seg_path) or download_segmentation_from_gcs(tile_id, method_for_cache, key_hash, seg_path, verbose=False)
+        if not ok:
+            return None
+        try:
+            seg_img = Image.open(seg_path)
+            seg_mask = np.array(seg_img.convert("L")) > 127
+        except Exception:
+            return None
+        st.session_state.setdefault("seg_cache", {})[key] = seg_path
+        return {"seg_path": seg_path, "seg_mask": seg_mask, "method": method_for_cache, "quality_mode": "Cached (GCS)"}
 
-        if quality_mode == "Fast (CPU)":
-            method = "unet"
-            patch_size = 512
-            stride = 256
-        elif quality_mode == "High Quality (SAM2)":
-            method = "sam2"
-            sam2_cfg = "configs/sam2.1/sam2.1_hiera_l.yaml"
-            sam2_checkpoint = "sam2.1_hiera_large.pt"
-            sam2_points_per_side = 96
-            sam2_pred_iou_thresh = 0.75
-            sam2_stability_score_thresh = 0.92
-            sam2_min_mask_region_area = 120
-            sam2_multimask_output = True
+    # Only render the heavier controls once we have a resolved tile in session.
+    if has_cached:
+        st.sidebar.markdown("---")
+        st.sidebar.markdown("### 🔎 Analysis Mode")
+        st.sidebar.caption("Default output uses NYS building footprints (county GDBs).")
 
+        seg_available_from_cache = bool(st.session_state.get("cached_model") is not None)
+        if not seg_available_from_cache:
+            try:
+                tile_id_probe = cached_area.get("tile_id")
+                cached_from_gcs = _try_load_cached_segmentation_for_tile(str(tile_id_probe))
+                seg_available_from_cache = bool(cached_from_gcs is not None)
+                if cached_from_gcs is not None and st.session_state.get("cached_model") is None:
+                    st.session_state.cached_model = cached_from_gcs
+            except Exception:
+                seg_available_from_cache = False
+
+        if not gpu_available and not seg_available_from_cache:
+            st.sidebar.warning("⚠️ No GPU detected and no cached segmentation found.")
+            st.sidebar.info("Segmentation is disabled. Baseline-only analysis will run.")
+
+        precomputed_segmentation = bool(not gpu_available and seg_available_from_cache)
+        if precomputed_segmentation:
+            st.sidebar.checkbox(
+                "Also run model segmentation (compare)",
+                value=True,
+                disabled=True,
+                help="Using cached segmentation from GCS (GPU not available).",
+            )
+            st.sidebar.radio(
+                "Detail level",
+                options=["Recommended", "Fast (CPU)", "High Quality (SAM2)"],
+                index=0,
+                label_visibility="collapsed",
+                disabled=True,
+                help="Precomputed segmentation is loaded; settings are locked.",
+            )
+            quality_mode = st.session_state.get("cached_model", {}).get("quality_mode", "Cached (GCS)")
+            run_model_segmentation = False
+        elif gpu_available:
+            run_model_segmentation = st.sidebar.checkbox(
+                "Also run model segmentation (compare)",
+                value=bool(seg_available_from_cache),
+                help="Runs SAM2/U-Net and compares its footprints to the NYS baseline.",
+            )
+        else:
+            run_model_segmentation = False
+
+        if run_model_segmentation:
+            quality_mode = st.sidebar.radio(
+                "Detail level",
+                options=["Recommended", "Fast (CPU)", "High Quality (SAM2)"],
+                index=0,
+                label_visibility="collapsed",
+            )
+
+            if quality_mode == "Fast (CPU)":
+                method = "unet"
+                patch_size = 512
+                stride = 256
+            elif quality_mode == "High Quality (SAM2)":
+                method = "sam2"
+                sam2_cfg = "configs/sam2.1/sam2.1_hiera_l.yaml"
+                sam2_checkpoint = "sam2.1_hiera_large.pt"
+                sam2_points_per_side = 96
+                sam2_pred_iou_thresh = 0.75
+                sam2_stability_score_thresh = 0.92
+                sam2_min_mask_region_area = 120
+                sam2_multimask_output = True
+
+    # Post-processing knobs should be available even on CPU-only (and even before
+    # first run), so users can tune cleanup without needing a GPU.
     st.sidebar.markdown("---")
-    st.sidebar.markdown("### 🧹 Refinement")
-    with st.sidebar.expander("Refinement", expanded=False):
+    st.sidebar.markdown("### 🧹 Post-processing")
+    with st.sidebar.expander("Post-processing", expanded=False):
         postproc_min_area = st.slider(
             "Minimum building size (m²)",
             min_value=0.0,
             max_value=250.0,
-            value=10.0,
+            value=float(postproc_min_area),
             step=1.0,
             help="Filters out very small rooftop fragments.",
         )
         enable_lidar_filter = st.checkbox(
             "Snap to LiDAR geometry",
-            value=True,
+            value=bool(enable_lidar_filter),
             help="Uses LiDAR height stats to suppress low/noisy regions.",
         )
         remove_thin_artifacts = st.checkbox(
             "Remove thin artifacts",
-            value=True,
+            value=bool(remove_thin_artifacts),
             help="Stronger cleanup that removes skinny spurs and holes.",
         )
         constrain_to_baseline = st.checkbox(
             "Constrain model to baseline",
-            value=True,
+            value=bool(constrain_to_baseline),
             help="Mask out model predictions far from NYS baseline footprints. Use for change detection or refinement.",
         )
-        baseline_buffer_m = st.slider(
-            "Baseline buffer (m)",
-            min_value=0.0,
-            max_value=50.0,
-            value=10.0,
-            step=1.0,
-            help="Keep model predictions within this distance of baseline footprints (only if constrain is enabled).",
-        ) if constrain_to_baseline else 10.0
+        baseline_buffer_m = (
+            st.slider(
+                "Baseline buffer (m)",
+                min_value=0.0,
+                max_value=50.0,
+                value=float(baseline_buffer_m),
+                step=1.0,
+                help="Keep model predictions within this distance of baseline footprints (only if constrain is enabled).",
+            )
+            if constrain_to_baseline
+            else float(baseline_buffer_m)
+        )
 
-    # Derived refinement params (advanced overrides live below)
     enable_postproc = True
     if remove_thin_artifacts:
         morph_kernel = 5
@@ -1753,11 +1802,6 @@ def main() -> None:
     else:
         morph_kernel = 3
         postproc_min_rect = 0.20
-
-    # LiDAR refinement thresholds (kept stable; advanced can override)
-    lidar_min_height = 2.0
-    lidar_max_std = 8.0
-    lidar_min_valid = 0.3
 
     st.sidebar.markdown("---")
     st.sidebar.markdown("### ▶️ Run")
@@ -1772,45 +1816,46 @@ def main() -> None:
     button_label = "Update View" if (has_cached and is_same) else "Analyze Area"
     run_clicked = st.sidebar.button(button_label, disabled=not bool((address or "").strip()))
 
-    st.sidebar.markdown("---")
-    with st.sidebar.expander("Advanced (for technical users)", expanded=False):
-        st.caption("You typically don't need these.")
-        bypass_seg_cache = st.checkbox("Bypass segmentation cache", value=False)
-        verbose_logs = st.checkbox("Verbose logs", value=False)
-        method = st.selectbox(
-            "Model override",
-            ["unet", "smp", "sam2"],
-            format_func=lambda x: {"unet": "U-Net (custom)", "smp": "U-Net (SMP)", "sam2": "SAM2"}[x],
-            index=["unet", "smp", "sam2"].index(method),
-        )
-        patch_size = st.number_input("Patch size (unet/smp)", min_value=64, max_value=1024, value=int(patch_size), step=64)
-        stride = st.number_input("Stride (unet/smp)", min_value=32, max_value=1024, value=int(stride), step=32)
-        with st.expander("SAM2 override", expanded=False):
-            sam2_cfg = st.text_input("SAM2 config", value=sam2_cfg)
-            sam2_checkpoint = st.text_input("SAM2 checkpoint", value=sam2_checkpoint)
-            sam2_points_per_side = st.number_input("Points per side", min_value=4, max_value=256, value=int(sam2_points_per_side), step=4)
-            sam2_pred_iou_thresh = st.number_input("Pred IoU threshold", min_value=0.4, max_value=0.9, value=float(sam2_pred_iou_thresh), step=0.01, format="%.2f")
-            sam2_stability_score_thresh = st.number_input("Stability score threshold", min_value=0.7, max_value=0.95, value=float(sam2_stability_score_thresh), step=0.01, format="%.2f")
-            sam2_min_mask_region_area = st.number_input("Min mask region area (px)", min_value=0, max_value=50000, value=int(sam2_min_mask_region_area), step=10)
-            sam2_multimask_output = st.checkbox("Multi-mask output", value=bool(sam2_multimask_output))
-            sam2_prompt_with_baseline = st.checkbox(
-                "Prompt with baseline mask (experimental)",
-                value=bool(sam2_prompt_with_baseline),
-                help="Uses NYS baseline footprints as SAM2 mask prompts for higher precision (especially for removals). Cached separately as sam2_prompt.",
+    if has_cached:
+        st.sidebar.markdown("---")
+        with st.sidebar.expander("Advanced (for technical users)", expanded=False):
+            st.caption("You typically don't need these.")
+            bypass_seg_cache = st.checkbox("Bypass segmentation cache", value=False)
+            verbose_logs = st.checkbox("Verbose logs", value=False)
+            method = st.selectbox(
+                "Model override",
+                ["unet", "smp", "sam2"],
+                format_func=lambda x: {"unet": "U-Net (custom)", "smp": "U-Net (SMP)", "sam2": "SAM2"}[x],
+                index=["unet", "smp", "sam2"].index(method),
             )
+            patch_size = st.number_input("Patch size (unet/smp)", min_value=64, max_value=1024, value=int(patch_size), step=64)
+            stride = st.number_input("Stride (unet/smp)", min_value=32, max_value=1024, value=int(stride), step=32)
+            with st.expander("SAM2 override", expanded=False):
+                sam2_cfg = st.text_input("SAM2 config", value=sam2_cfg)
+                sam2_checkpoint = st.text_input("SAM2 checkpoint", value=sam2_checkpoint)
+                sam2_points_per_side = st.number_input("Points per side", min_value=4, max_value=256, value=int(sam2_points_per_side), step=4)
+                sam2_pred_iou_thresh = st.number_input("Pred IoU threshold", min_value=0.4, max_value=0.9, value=float(sam2_pred_iou_thresh), step=0.01, format="%.2f")
+                sam2_stability_score_thresh = st.number_input("Stability score threshold", min_value=0.7, max_value=0.95, value=float(sam2_stability_score_thresh), step=0.01, format="%.2f")
+                sam2_min_mask_region_area = st.number_input("Min mask region area (px)", min_value=0, max_value=50000, value=int(sam2_min_mask_region_area), step=10)
+                sam2_multimask_output = st.checkbox("Multi-mask output", value=bool(sam2_multimask_output))
+                sam2_prompt_with_baseline = st.checkbox(
+                    "Prompt with baseline mask (experimental)",
+                    value=bool(sam2_prompt_with_baseline),
+                    help="Uses NYS baseline footprints as SAM2 mask prompts for higher precision (especially for removals). Cached separately as sam2_prompt.",
+                )
 
-        with st.expander("Refinement override", expanded=False):
-            enable_postproc = st.checkbox("Enable post-processing", value=bool(enable_postproc))
-            postproc_min_rect = st.number_input("Min rectangularity", min_value=0.0, max_value=1.0, value=float(postproc_min_rect), step=0.01, format="%.2f")
-            morph_kernel = st.selectbox("Morphology kernel (px)", options=[3, 5, 7], index=[3, 5, 7].index(int(morph_kernel)))
-            if enable_lidar_filter:
-                lidar_min_height = st.number_input("Min median height (m)", min_value=0.0, max_value=50.0, value=float(lidar_min_height), step=0.1, format="%.1f")
-                lidar_max_std = st.number_input("Max height std (m)", min_value=0.0, max_value=50.0, value=float(lidar_max_std), step=0.5, format="%.1f")
-                lidar_min_valid = st.number_input("Min fraction valid", min_value=0.0, max_value=1.0, value=float(lidar_min_valid), step=0.05, format="%.2f")
+            with st.expander("Refinement override", expanded=False):
+                enable_postproc = st.checkbox("Enable post-processing", value=bool(enable_postproc))
+                postproc_min_rect = st.number_input("Min rectangularity", min_value=0.0, max_value=1.0, value=float(postproc_min_rect), step=0.01, format="%.2f")
+                morph_kernel = st.selectbox("Morphology kernel (px)", options=[3, 5, 7], index=[3, 5, 7].index(int(morph_kernel)))
+                if enable_lidar_filter:
+                    lidar_min_height = st.number_input("Min median height (m)", min_value=0.0, max_value=50.0, value=float(lidar_min_height), step=0.1, format="%.1f")
+                    lidar_max_std = st.number_input("Max height std (m)", min_value=0.0, max_value=50.0, value=float(lidar_max_std), step=0.5, format="%.1f")
+                    lidar_min_valid = st.number_input("Min fraction valid", min_value=0.0, max_value=1.0, value=float(lidar_min_valid), step=0.05, format="%.2f")
 
-        if st.button("Clear cached data"):
-            clear_app_caches()
-            st.success("Cache cleared")
+            if st.button("Clear cached data"):
+                clear_app_caches()
+                st.success("Cache cleared")
 
     # ------------------------------------------------------------------
     # Top bar (global context)
@@ -1828,22 +1873,38 @@ def main() -> None:
             st.markdown(f'<div class="citylens-status">{status}</div>', unsafe_allow_html=True)
         st.markdown('</div>', unsafe_allow_html=True)
 
+    # Single, clean status indicator (details go to QA/Technical).
+    status_line = st.empty()
+    status_progress = st.empty()
+
+    def _set_status(msg: str, *, progress: Optional[float] = None) -> None:
+        st.session_state["status"] = msg
+        if msg:
+            status_line.caption(msg)
+        else:
+            status_line.empty()
+        if progress is None:
+            status_progress.empty()
+        else:
+            status_progress.progress(min(max(float(progress), 0.0), 1.0))
+
     # Initialize session state
     st.session_state.setdefault("cached_area", None)      # {tile_id, ortho_tif_path, lidar_path, pixel_size_m, dsm_transform}
     st.session_state.setdefault("cached_baseline", None)  # {mask, gdf}
     st.session_state.setdefault("cached_model", None)     # {seg_path, seg_mask, method}
 
     # Run analysis (downloads data + loads baseline; optionally runs model)
+    analysis_failed = False
     if run_clicked:
         try:
-            st.session_state["status"] = "Fetching data"
-            with st.spinner("Fetching data..."):
-                tile_id, lidar_path, ortho_tif_path = prepare_tile_for_address(address)
+            clear_processing_log()
+            _set_status("Analyzing area…", progress=0.05)
+            tile_id, lidar_path, ortho_tif_path = prepare_tile_for_address(address)
+            _set_status("Analyzing area…", progress=0.25)
 
             # Ensure NYC baseline datasets exist (lazy download/extract)
-            st.session_state["status"] = "Preparing baseline footprints"
-            with st.spinner("Preparing NYC building footprints datasets..."):
-                gdbs = _discover_local_nyc_footprints_gdbs()
+            _set_status("Analyzing area…", progress=0.35)
+            gdbs = _discover_local_nyc_footprints_gdbs()
             if not gdbs:
                 raise RuntimeError(
                     "NYC county building footprints datasets not found in data/. "
@@ -1852,12 +1913,13 @@ def main() -> None:
             gdb_paths = tuple(gdbs.values())
             gdb_mtimes = tuple((os.path.getmtime(p) if os.path.exists(p) else 0.0) for p in gdb_paths)
 
-            with st.spinner("Loading NYS building footprints for this area..."):
-                baseline = _load_nys_baseline_footprints_for_tile(
-                    ortho_tif_path=ortho_tif_path,
-                    gdb_paths=gdb_paths,
-                    gdb_mtimes=gdb_mtimes,
-                )
+            log_step("Loading baseline building footprints")
+            baseline = _load_nys_baseline_footprints_for_tile(
+                ortho_tif_path=ortho_tif_path,
+                gdb_paths=gdb_paths,
+                gdb_mtimes=gdb_mtimes,
+            )
+            _set_status("Analyzing area…", progress=0.55)
 
             with rasterio.open(ortho_tif_path) as src:
                 dsm_transform = src.transform
@@ -1872,29 +1934,39 @@ def main() -> None:
             }
             st.session_state.cached_baseline = baseline
 
+            # If GPU is unavailable, try to load cached segmentation from GCS for this tile.
+            if not gpu_available:
+                cached = _try_load_cached_segmentation_for_tile(str(tile_id))
+                if cached is not None:
+                    st.session_state.cached_model = cached
+                    st.session_state.pop("cached_postproc", None)
+                    st.session_state.pop("cached_postproc_key", None)
+                    log_step("Segmentation reused from cache")
+            _set_status("Analyzing area…", progress=0.70)
+
             # Optional model segmentation (independent of adjacent tiles)
-            if run_model_segmentation:
-                st.session_state["status"] = "Running segmentation"
-                with st.spinner(f"Running segmentation ({method})..."):
-                    seg_path = run_segmentation(
-                        ortho_tif_path,
-                        tile_id,
-                        method,
-                        patch_size,
-                        stride,
-                        sam2_cfg,
-                        sam2_checkpoint,
-                        sam2_points_per_side,
-                        sam2_pred_iou_thresh,
-                        sam2_stability_score_thresh,
-                        sam2_min_mask_region_area,
-                        sam2_multimask_output,
-                        bypass_cache=bool(bypass_seg_cache),
-                        baseline_mask=baseline.get("mask") if isinstance(baseline, dict) else None,
-                        baseline_gdf=baseline.get("gdf") if isinstance(baseline, dict) else None,
-                        sam2_prompt_with_baseline=bool(sam2_prompt_with_baseline),
-                        verbose_logs=bool(verbose_logs),
-                    )
+            if run_model_segmentation and gpu_available:
+                _set_status("Analyzing area…", progress=0.80)
+                seg_path = run_segmentation(
+                    ortho_tif_path,
+                    tile_id,
+                    method,
+                    patch_size,
+                    stride,
+                    sam2_cfg,
+                    sam2_checkpoint,
+                    sam2_points_per_side,
+                    sam2_pred_iou_thresh,
+                    sam2_stability_score_thresh,
+                    sam2_min_mask_region_area,
+                    sam2_multimask_output,
+                    bypass_cache=bool(bypass_seg_cache),
+                    baseline_mask=baseline.get("mask") if isinstance(baseline, dict) else None,
+                    baseline_gdf=baseline.get("gdf") if isinstance(baseline, dict) else None,
+                    sam2_prompt_with_baseline=bool(sam2_prompt_with_baseline),
+                    verbose_logs=bool(verbose_logs),
+                )
+                _set_status("Analyzing area…", progress=0.90)
 
                 seg_img = Image.open(seg_path)
                 seg_mask = np.array(seg_img.convert("L")) > 127
@@ -1907,13 +1979,14 @@ def main() -> None:
                 # Invalidate post-processing cache when the underlying segmentation changes
                 st.session_state.pop("cached_postproc", None)
                 st.session_state.pop("cached_postproc_key", None)
-            else:
+            elif st.session_state.get("cached_model") is None:
                 st.session_state.cached_model = None
 
             st.session_state["last_analysis_key"] = analysis_key
-            st.session_state["status"] = "Ready"
+            _set_status("Analyzing area…", progress=0.95)
         except Exception as exc:
-            st.session_state["status"] = "Idle"
+            analysis_failed = True
+            _set_status("Idle", progress=None)
             st.error(f"Error during segmentation: {exc}")
 
     # Display results if we have cached area context + baseline
@@ -1965,91 +2038,103 @@ def main() -> None:
         postproc_needs_recompute = (cached_postproc_key != postproc_key)
         should_run_postproc = bool(enable_postproc) and (run_clicked or postproc_needs_recompute)
 
+        postproc_ran = False
+        postproc_failed = False
         if should_run_postproc and seg_mask is not None:
-            with st.spinner("Running post-processing pipeline..."):
-                # Build DSM from LiDAR if enabled
-                dsm: Optional[np.ndarray] = None
-                if enable_lidar_filter and lidar_path and os.path.exists(lidar_path):
-                    try:
-                        with rasterio.open(ortho_tif_path) as src:
-                            dsm_shape = (src.height, src.width)
-                        dsm = las_to_dsm(lidar_path, dsm_shape, dsm_transform)
-                    except Exception as e:
-                        st.warning(f"Could not build DSM: {e}")
+            postproc_ran = True
+            _set_status("Applying post-processing…", progress=None)
+            log_step("Running post-processing")
 
-                    # Run post-processing
+            # Build DSM from LiDAR if enabled
+            dsm: Optional[np.ndarray] = None
+            if enable_lidar_filter and lidar_path and os.path.exists(lidar_path):
                 try:
-                    postproc_mask, _, _, _, qa_stats = postprocess_mask(
-                        seg_mask,
-                        dsm_transform,
-                        pixel_size_m,
-                        morph_kernel=int(morph_kernel),
-                        min_area_m2=float(postproc_min_area),
-                        min_rectangularity=float(postproc_min_rect),
-                        dsm=dsm if enable_lidar_filter else None,
-                        min_height_m=float(lidar_min_height),
-                        max_height_std_m=float(lidar_max_std),
-                        min_fraction_valid=float(lidar_min_valid),
-                    )
-
-                    # Constrain model to baseline buffer (optional)
-                    if constrain_to_baseline and baseline_mask is not None:
-                        try:
-                            from scipy import ndimage
-                            # Dilate baseline mask by buffer distance (approximate: buffer_m / pixel_size_m)
-                            buffer_px = int(max(1, float(baseline_buffer_m) / float(pixel_size_m)))
-                            buffered_baseline = ndimage.binary_dilation(baseline_mask, iterations=buffer_px)
-                            # Intersect model with buffered baseline
-                            postproc_mask = postproc_mask.astype(bool) & buffered_baseline
-                            st.info(f"✓ Constrained model to baseline (buffer: {baseline_buffer_m:.1f}m ≈ {buffer_px}px)")
-                        except Exception as e:
-                            st.warning(f"Baseline constraint failed: {e}")
-                    
-                    # Export GeoJSON
-                    geojson_path = seg_path.replace(".png", "_buildings.geojson")
-                    change_added_geojson_path: Optional[str] = None
-                    change_removed_geojson_path: Optional[str] = None
                     with rasterio.open(ortho_tif_path) as src:
-                        from src.postprocess import mask_to_polygons, clean_polygons, export_geojson
-                        polys = mask_to_polygons(postproc_mask, src.transform)
-                        polys = clean_polygons(polys, postproc_min_area, pixel_size_m * 0.5)
-                        export_geojson(polys, geojson_path, src.crs)
-
-                        # Change detection vs NYS baseline (raster diff -> polygons)
-                        if baseline_mask is not None:
-                            try:
-                                model_for_change = postproc_mask.astype(bool)
-                                base_for_change = baseline_mask.astype(bool)
-                                added_mask = model_for_change & (~base_for_change)
-                                removed_mask = base_for_change & (~model_for_change)
-
-                                change_added_geojson_path = seg_path.replace(".png", "_changes_added.geojson")
-                                change_removed_geojson_path = seg_path.replace(".png", "_changes_removed.geojson")
-
-                                added_polys = mask_to_polygons(added_mask, src.transform)
-                                added_polys = clean_polygons(added_polys, float(postproc_min_area), float(pixel_size_m) * 0.5)
-                                export_geojson(added_polys, change_added_geojson_path, src.crs)
-
-                                removed_polys = mask_to_polygons(removed_mask, src.transform)
-                                removed_polys = clean_polygons(removed_polys, float(postproc_min_area), float(pixel_size_m) * 0.5)
-                                export_geojson(removed_polys, change_removed_geojson_path, src.crs)
-                            except Exception:
-                                change_added_geojson_path = None
-                                change_removed_geojson_path = None
-                    
-                    # Cache post-proc results
-                    st.session_state.cached_postproc = {
-                        "postproc_mask": postproc_mask,
-                        "qa_stats": qa_stats,
-                        "geojson_path": geojson_path,
-                        "change_added_geojson_path": change_added_geojson_path,
-                        "change_removed_geojson_path": change_removed_geojson_path,
-                    }
-                    st.session_state.cached_postproc_key = postproc_key
-                    st.success("✓ Post-processing updated (cached)")
+                        dsm_shape = (src.height, src.width)
+                    dsm = las_to_dsm(lidar_path, dsm_shape, dsm_transform)
                 except Exception as e:
-                    st.warning(f"Post-processing error: {e}")
-                    postproc_mask = None
+                    log_step(f"DSM build failed: {e}")
+
+            try:
+                postproc_mask, _, _, _, qa_stats = postprocess_mask(
+                    seg_mask,
+                    dsm_transform,
+                    pixel_size_m,
+                    morph_kernel=int(morph_kernel),
+                    min_area_m2=float(postproc_min_area),
+                    min_rectangularity=float(postproc_min_rect),
+                    dsm=dsm if enable_lidar_filter else None,
+                    min_height_m=float(lidar_min_height),
+                    max_height_std_m=float(lidar_max_std),
+                    min_fraction_valid=float(lidar_min_valid),
+                )
+
+                # Constrain model to baseline buffer (optional)
+                if constrain_to_baseline and baseline_mask is not None:
+                    try:
+                        from scipy import ndimage
+
+                        buffer_px = int(max(1, float(baseline_buffer_m) / float(pixel_size_m)))
+                        buffered_baseline = ndimage.binary_dilation(baseline_mask, iterations=buffer_px)
+                        postproc_mask = postproc_mask.astype(bool) & buffered_baseline
+                        log_step(f"Constrained model to baseline (buffer: {baseline_buffer_m:.1f}m ≈ {buffer_px}px)")
+                    except Exception as e:
+                        log_step(f"Baseline constraint failed: {e}")
+
+                # Export GeoJSON
+                geojson_path = seg_path.replace(".png", "_buildings.geojson")
+                change_added_geojson_path = None
+                change_removed_geojson_path = None
+                with rasterio.open(ortho_tif_path) as src:
+                    from src.postprocess import mask_to_polygons, clean_polygons, export_geojson
+
+                    polys = mask_to_polygons(postproc_mask, src.transform)
+                    polys = clean_polygons(polys, postproc_min_area, pixel_size_m * 0.5)
+                    export_geojson(polys, geojson_path, src.crs)
+
+                    # Change detection vs baseline (raster diff -> polygons)
+                    if baseline_mask is not None:
+                        try:
+                            model_for_change = postproc_mask.astype(bool)
+                            base_for_change = baseline_mask.astype(bool)
+                            added_mask = model_for_change & (~base_for_change)
+                            removed_mask = base_for_change & (~model_for_change)
+
+                            change_added_geojson_path = seg_path.replace(".png", "_changes_added.geojson")
+                            change_removed_geojson_path = seg_path.replace(".png", "_changes_removed.geojson")
+
+                            added_polys = mask_to_polygons(added_mask, src.transform)
+                            added_polys = clean_polygons(added_polys, float(postproc_min_area), float(pixel_size_m) * 0.5)
+                            export_geojson(added_polys, change_added_geojson_path, src.crs)
+
+                            removed_polys = mask_to_polygons(removed_mask, src.transform)
+                            removed_polys = clean_polygons(removed_polys, float(postproc_min_area), float(pixel_size_m) * 0.5)
+                            export_geojson(removed_polys, change_removed_geojson_path, src.crs)
+                        except Exception:
+                            change_added_geojson_path = None
+                            change_removed_geojson_path = None
+
+                # Cache post-proc results
+                st.session_state.cached_postproc = {
+                    "postproc_mask": postproc_mask,
+                    "qa_stats": qa_stats,
+                    "geojson_path": geojson_path,
+                    "change_added_geojson_path": change_added_geojson_path,
+                    "change_removed_geojson_path": change_removed_geojson_path,
+                }
+                st.session_state.cached_postproc_key = postproc_key
+                log_step("Post-processing applied")
+            except Exception as e:
+                postproc_failed = True
+                log_step(f"Post-processing error: {e}")
+                postproc_mask = None
+                qa_stats = {}
+                geojson_path = None
+                change_added_geojson_path = None
+                change_removed_geojson_path = None
+            finally:
+                if st.session_state.get("status") == "Applying post-processing…":
+                    _set_status("Ready", progress=None)
         elif "cached_postproc" in st.session_state:
             # Use cached post-proc results
             pp = st.session_state.cached_postproc
@@ -2063,10 +2148,13 @@ def main() -> None:
         if st.session_state.get("status") in {"Idle", "Fetching data"}:
             st.session_state["status"] = "Ready"
 
+        if (run_clicked or postproc_ran) and not (analysis_failed or postproc_failed):
+            _set_status("Analysis complete", progress=None)
+
         # ------------------------------------------------------------------
         # Main canvas (story tabs)
         # ------------------------------------------------------------------
-        tab_overview, tab_changes, tab_terrain, tab_qa = st.tabs(["Overview", "Changes", "3D Terrain", "QA"])
+        tab_overview, tab_changes, tab_terrain, tab_qa = st.tabs(["Overview", "Urban Change (2017 → 2024)", "3D Terrain", "QA"])
 
         rgb_arr = np.asarray(ortho_img)
         # Default overlays use NYS baseline
@@ -2075,13 +2163,13 @@ def main() -> None:
         base_mask = baseline_mask if baseline_mask is not None else (model_mask_refined or model_mask_raw)
 
         with tab_overview:
-            st.caption("Detected urban structure for this area")
+            st.caption("Detected urban structure for this area, compared against historic building records.")
             overlay_alpha = st.slider("Overlay opacity", 0.05, 0.90, 0.45, 0.05)
-            overlay_source = "NYS Footprints"
+            overlay_source = "Historic building footprints (2017)"
             if model_mask_raw is not None:
                 overlay_source = st.selectbox(
-                    "Overlay source",
-                    options=["NYS Footprints", "Model (post-processed)", "Model (raw)"],
+                    "Reference layer",
+                    options=["Historic building footprints (2017)", "Model (post-processed)", "Model (raw)"],
                     index=0,
                 )
             if overlay_source == "Model (raw)":
@@ -2101,14 +2189,14 @@ def main() -> None:
                 st.image(Image.fromarray(overlay), use_container_width=True)
 
         with tab_changes:
-            st.subheader("Building Change Detection")
+            st.subheader("Urban Change")
+            st.caption(
+                "This view highlights differences between historic building footprints (2017) and current observations "
+                "from 2024 imagery and LiDAR. Differences may indicate new construction, demolition, or structural modifications."
+            )
 
             if seg_mask is None:
-                st.info(
-                    "🔍 **Change detection requires segmentation.** Enable 'Also run model segmentation' in the sidebar "
-                    "to compare model predictions against NYS baseline footprints and detect new additions/removals."
-                )
-                st.caption("Showing baseline NYS footprints only (no changes detected).")
+                st.caption("Showing historic footprints only (no model comparison available).")
                 baseline_overlay = _overlay_mask_on_rgb(rgb_arr, baseline_mask, alpha=0.45)
                 st.image(Image.fromarray(baseline_overlay), use_container_width=True)
             else:
@@ -2311,6 +2399,14 @@ def main() -> None:
 
         with tab_qa:
             st.subheader("Quality assurance")
+
+            with st.expander("Processing details", expanded=False):
+                logs = st.session_state.get("processing_log", [])
+                if not logs:
+                    st.caption("No processing steps recorded.")
+                else:
+                    for m in logs:
+                        st.markdown(f"✓ {m}")
 
             # Metrics
             colA, colB, colC, colD = st.columns(4)

@@ -96,6 +96,31 @@ def geometry_filter(
 # LiDAR processing
 # ---------------------------------------------------------------------------
 
+
+def robust_height_mask(
+    z: np.ndarray,
+    lower_pct: float = 0.5,
+    upper_pct: float = 99.5,
+    padding_m: float = 1.0,
+) -> np.ndarray:
+    """Return a mask that removes extreme LiDAR elevations.
+
+    Percentile-based clipping is more robust than single-value thresholds for
+    noisy LAS tiles (e.g., isolated sky returns) that can blow up DSM/mesh
+    visualizations. ``padding_m`` keeps a small buffer around the percentile
+    range so we do not trim legitimate tall structures.
+    """
+
+    finite = np.isfinite(z)
+    if not finite.any():
+        return finite
+
+    trimmed = z[finite]
+    lo = np.percentile(trimmed, np.clip(lower_pct, 0.0, 100.0)) - float(padding_m)
+    hi = np.percentile(trimmed, np.clip(upper_pct, 0.0, 100.0)) + float(padding_m)
+    return finite & (z >= lo) & (z <= hi)
+
+
 def las_to_dsm(
     las_path: str,
     out_shape: Tuple[int, int],
@@ -107,6 +132,13 @@ def las_to_dsm(
 
     las = laspy.read(las_path)
     xs, ys, zs = np.asarray(las.x), np.asarray(las.y), np.asarray(las.z)
+
+    # Drop extreme height outliers (e.g., stray sky returns) before rasterizing
+    mask = robust_height_mask(zs)
+    if not np.any(mask):
+        return np.full(out_shape, np.nan, dtype=np.float32)
+
+    xs, ys, zs = xs[mask], ys[mask], zs[mask]
 
     col = ((xs - transform.c) / transform.a).astype(np.int32)
     row = ((ys - transform.f) / transform.e).astype(np.int32)

@@ -45,7 +45,7 @@ from src.segmentation import (
     unet_patch_inference_segmentation,
 )
 from src.jp2_to_tif import convert_jp2_to_tif
-from src.postprocess import postprocess_mask, las_to_dsm
+from src.postprocess import postprocess_mask, las_to_dsm, robust_height_mask
 from src.reconstruction import run_reconstruction
 
 
@@ -405,6 +405,12 @@ def _load_point_cloud_preview(
         x = np.asarray(las.x)
         y = np.asarray(las.y)
         z = np.asarray(las.z)
+
+        mask = robust_height_mask(z)
+        if not np.any(mask):
+            return None
+
+        x, y, z = x[mask], y[mask], z[mask]
         n = x.shape[0]
         if n == 0:
             return None

@@ -9,6 +9,7 @@ import numpy as np
 import open3d as o3d
 
 from .config import FILENAMES, OUTPUT_MESH
+from .postprocess import robust_height_mask
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
@@ -74,6 +75,18 @@ def filter_point_cloud(
     std_ratio: float = 2.0,
 ) -> o3d.geometry.PointCloud:
     """Downsample the point cloud and remove outliers."""
+    if not pcd.is_empty():
+        z = np.asarray(pcd.points)[:, 2]
+        mask = robust_height_mask(z)
+        if np.any(mask):
+            pts = np.asarray(pcd.points)[mask]
+            cols = np.asarray(pcd.colors)
+            cols = cols[mask] if cols.shape[0] == len(z) else cols
+            pcd = o3d.geometry.PointCloud()
+            pcd.points = o3d.utility.Vector3dVector(pts)
+            if cols.shape[0] == pts.shape[0]:
+                pcd.colors = o3d.utility.Vector3dVector(cols)
+
     logging.info("Downsampling point cloud with voxel size: %f", voxel_size)
     pcd = pcd.voxel_down_sample(voxel_size=voxel_size)
     

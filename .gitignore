@@ -1,0 +1,33 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environment
+venv/
+.env/
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints
+
+# Data files
+data/
+
+# Model artifacts
+*.pth
+*.pt
+*.ply
+
+# Downloaded/runtime configs (not committed)
+configs/
+
+# Streamlit local config/secrets (not committed)
+.streamlit/
+
+# Common large generated outputs
+output_mesh.ply
+textured_mesh.ply
+segmentation_output.png
+
+# Never commit local Streamlit secrets (covered by .streamlit/ as well)
+.streamlit/secrets.toml

@@ -1,0 +1,58 @@
+{
+  "Brooklyn": [
+    {
+      "address": "990 Washington Ave, Brooklyn, NY 11225",
+      "label": "Brooklyn Botanic Garden"
+    },
+    {
+      "address": "620 Atlantic Ave, Brooklyn, NY 11217",
+      "label": "Barclays Center"
+    },
+    {
+      "address": "334 Furman St, Brooklyn, NY 11201",
+      "label": "Brooklyn Bridge Park (Pier 1)"
+    }
+  ],
+  "Manhattan": [
+    {
+      "address": "1000 Fifth Ave, New York, NY 10028",
+      "label": "The Metropolitan Museum of Art"
+    },
+    {
+      "address": "200 Central Park W, New York, NY 10024",
+      "label": "American Museum of Natural History"
+    },
+    {
+      "address": "11 W 53rd St, New York, NY 10019",
+      "label": "Museum of Modern Art (MoMA)"
+    },
+    {
+      "address": "20 W 34th St, New York, NY 10001",
+      "label": "Empire State Building"
+    },
+    {
+      "address": "476 5th Ave, New York, NY 10018",
+      "label": "New York Public Library (Schwarzman Building)"
+    },
+    {
+      "address": "820 Washington St, New York, NY 10014",
+      "label": "The High Line (access point)"
+    }
+  ],
+  "Queens": [
+    {
+      "address": "22-25 Jackson Ave, Long Island City, NY 11101",
+      "label": "MoMA PS1"
+    }
+  ],
+  "Staten Island": [
+    {
+      "address": "1000 Richmond Ter, Staten Island, NY 10301",
+      "label": "Snug Harbor Cultural Center & Botanical Garden"
+    },
+    {
+      "address": "1 Bay St, Staten Island, NY 10301",
+      "label": "Staten Island Ferry (St. George Terminal)"
+    }
+  ]
+}
